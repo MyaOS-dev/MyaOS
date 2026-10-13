@@ -1,5 +1,5 @@
 #include "../lib/myaos.h"
-
+/*once it was just hardcoded and every change I changed the number here... */
 int program_main(int argc, char** argv) {
     uint8_t value[32];
     uint32_t size = 0;

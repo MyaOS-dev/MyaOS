@@ -21,7 +21,7 @@ Policy:
 Package metadata includes numeric `abi` field (`MYAPKG1` format).
 
 - Package manager (`pkg`) rejects installation if `package_abi > system_abi`.
-- Repository install/upgrade (`pkg install-from`, `pkg upgrade`, `update`) only select entries with compatible ABI.
+- Repository install/upgrade (`pkg install-from`, `pkg upgrade`/`pkg update`, `update`) only select entries with compatible ABI.
 
 ## Upgrade Safety
 

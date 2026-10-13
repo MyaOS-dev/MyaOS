@@ -1,4 +1,5 @@
 #include "scheduler_internal.h"
+#include "atomic.h"
 
 void free_proc_resources(sched_proc_t* proc) {
    uint8_t can_free_user = 1u;
@@ -62,9 +63,12 @@ void release_proc_slot(sched_proc_t* proc) {
    proc->linux_compat = 0;
    proc->name[0] = '\0';
    proc->state = MYAOS_PROC_NONE;
+   proc->exited = 0u;
    proc->background = 0;
    proc->priority = MYAOS_PROC_PRIO_NORMAL;
    proc->sched_budget = 0;
+   proc->tty_index = 0;
+   proc->cpu_affinity = SCHED_CPU_ANY;
    proc->cpu_limit_ticks = 0;
    proc->vm_limit_bytes = 0u;
    proc->cpu_ticks_used = 0;
@@ -140,6 +144,8 @@ int init_proc_common(
    proc->background = background;
    proc->priority = background ? MYAOS_PROC_PRIO_LOW : MYAOS_PROC_PRIO_NORMAL;
    proc->sched_budget = priority_budget(proc->priority);
+   proc->tty_index = parent ? parent->tty_index : 0u;
+   proc->cpu_affinity = SCHED_CPU_ANY;
    proc->cpu_limit_ticks = 0;
    proc->vm_limit_bytes = 0u;
    proc->cpu_ticks_used = 0;
@@ -255,6 +261,18 @@ void wake_sleepers(uint64_t tick_now) {
            proc->wait_pid = -1;
            proc->wait_vfork = 0u;
            proc->state = MYAOS_PROC_READY;
+           continue;
+       }
+       if (proc->state == MYAOS_PROC_BLOCKED &&
+           proc->wait_address_active &&
+           proc->wait_address_deadline != 0u &&
+           proc->wait_address_deadline <= tick_now) {
+           proc->wait_address_active = 0u;
+           proc->wait_address_size = 0u;
+           proc->wait_address = 0u;
+           proc->wait_address_deadline = 0u;
+           if (proc->saved_rsp) ((isr_context_t*)(uintptr_t)proc->saved_rsp)->rax = (uint64_t)-1;
+           proc->state = MYAOS_PROC_READY;
        }
    }
 }
@@ -300,6 +318,9 @@ void maybe_wake_waiters(uint32_t child_slot) {
            continue;
        }
        if (proc->wait_notify_active) {
+           continue;
+       }
+       if (proc->wait_address_active) {
            continue;
        }
        if (proc->wait_pid != -1 && proc->wait_pid != (int32_t)child->pid) {
@@ -352,7 +373,7 @@ int find_child_slot(uint32_t parent_pid, int32_t pid, uint8_t require_zombie) {
        if (pid != -1 && (int32_t)g_procs[i].pid != pid) {
            continue;
        }
-       if (require_zombie && g_procs[i].state != MYAOS_PROC_ZOMBIE) {
+       if (require_zombie && !g_procs[i].exited && g_procs[i].state != MYAOS_PROC_ZOMBIE) {
            continue;
        }
        return (int)i;
@@ -360,14 +381,55 @@ int find_child_slot(uint32_t parent_pid, int32_t pid, uint8_t require_zombie) {
    return -1;
 }
 
-uint64_t schedule_switch(uint64_t current_rsp, uint64_t tick_now, uint8_t timer_preempt) {
-   sched_proc_t* current = current_proc();
+uint64_t schedule_switch(
+   uint64_t current_rsp,
+   uint64_t tick_now,
+   uint8_t timer_preempt,
+   uint8_t allow_timer_preempt,
+   uint8_t nested_kernel_irq
+) {
+   uint32_t cpu_index = scheduler_cpu_index();
+   uint32_t current_slot = g_current_slots[cpu_index];
+   volatile resched_mode_t* resched_mode = scheduler_current_resched_ptr();
+   uint64_t* last_switch_tick = scheduler_current_last_switch_ptr();
+   sched_proc_t* current = NULL;
+   uint32_t current_group = 0u;
    uint32_t next;
 
-   if (timer_preempt && current && current->used && current->state == MYAOS_PROC_RUNNING && current->user_mode) {
+   if (current_slot < SCHED_MAX_PROCS && g_procs[current_slot].used) {
+       current = &g_procs[current_slot];
+       current_group = current->thread_group ? current->thread_group : current->pid;
+   }
+
+   if (timer_preempt && current && current->page_table_cr3 != 0u &&
+       paging_current_cr3() != current->page_table_cr3) {
+       /* Some kernel paths temporarily switch to another process address
+          space (CR3) while constructing that process. Avoid timer-driven
+          preemption in that window, otherwise resume may happen with a
+          different CR3 than the code expects. */
+       wake_sleepers(tick_now);
+       return current_rsp;
+   }
+
+   if (timer_preempt && !allow_timer_preempt) {
+       /* While handling a kernel-mode interrupt, do not time-slice preempt
+          arbitrary syscall paths. Still honor explicit cooperative yields
+          requested by kernel code (RESCHED_SAVE / RESCHED_DROP). */
+       wake_sleepers(tick_now);
+       if (nested_kernel_irq) {
+           return current_rsp;
+       }
+       if (!current || (*resched_mode != RESCHED_SAVE && *resched_mode != RESCHED_DROP)) {
+           return current_rsp;
+       }
+   }
+
+   if (timer_preempt && allow_timer_preempt && current && current->used &&
+       !current->exited && current->state == MYAOS_PROC_RUNNING && current->user_mode) {
        current->cpu_ticks_used++;
        if (current->cpu_limit_ticks != 0u && current->cpu_ticks_used >= current->cpu_limit_ticks) {
            current->exit_code = -9;
+           current->exited = 1u;
            current->state = MYAOS_PROC_ZOMBIE;
            current->wake_tick = 0;
            current->wait_pid = -1;
@@ -380,88 +442,127 @@ uint64_t schedule_switch(uint64_t current_rsp, uint64_t tick_now, uint8_t timer_
            current->wait_notify_deadline = 0u;
            current->wait_vfork = 0u;
            wake_vfork_parent(current->ppid, current->pid);
-           maybe_wake_waiters(g_current_slot);
-           g_resched_mode = RESCHED_DROP;
+           maybe_wake_waiters(current_slot);
+           *resched_mode = RESCHED_DROP;
        }
    }
 
    wake_sleepers(tick_now);
 
    if (!g_started || g_proc_count == 0) {
-       g_resched_mode = RESCHED_NONE;
+       *resched_mode = RESCHED_NONE;
        return current_rsp;
    }
 
-   if (current && timer_preempt && g_resched_mode == RESCHED_NONE) {
-       if (tick_now - g_last_switch_tick < g_slice_ticks) {
+   sched_proc_t* preferred_parent = NULL;
+
+   if (current && current->exited) {
+       sched_proc_t* parent = find_proc_by_pid((int32_t)current->ppid);
+
+       if (parent && parent->used && !parent->exited &&
+           parent->state == MYAOS_PROC_READY &&
+           proc_can_run_on_cpu(parent, cpu_index)) {
+           preferred_parent = parent;
+       }
+   }
+
+   if (current && timer_preempt && *resched_mode == RESCHED_NONE) {
+       if (tick_now - *last_switch_tick < g_slice_ticks) {
            return current_rsp;
        }
        current->saved_rsp = current_rsp;
-       if (current->state == MYAOS_PROC_RUNNING) {
+       if (!current->exited && current->state == MYAOS_PROC_RUNNING) {
            current->state = MYAOS_PROC_READY;
        }
-   } else if (current && g_resched_mode == RESCHED_SAVE) {
+   } else if (current && *resched_mode == RESCHED_SAVE) {
        current->saved_rsp = current_rsp;
-       if (current->state == MYAOS_PROC_RUNNING) {
+       if (!current->exited && current->state == MYAOS_PROC_RUNNING) {
            current->state = MYAOS_PROC_READY;
        }
    }
 
-   next = (g_current_slot == SCHED_INVALID_SLOT) ? first_ready_slot() : find_next_ready(g_current_slot);
+   next = preferred_parent
+              ? (uint32_t)(preferred_parent - g_procs)
+              : (current && current_group != 0u)
+              ? find_next_ready_with_budget_group(current_slot, cpu_index, current_group)
+              : SCHED_INVALID_SLOT;
    if (next == SCHED_INVALID_SLOT) {
-       if (current && current->used && (current->state == MYAOS_PROC_READY || current->state == MYAOS_PROC_RUNNING)) {
-           current->state = MYAOS_PROC_RUNNING;
-           g_last_switch_tick = tick_now;
-           g_resched_mode = RESCHED_NONE;
-           gdt_set_kernel_stack(current->kernel_stack_top);
-           (void)paging_switch_to(current->page_table_cr3);
-           load_proc_fs_base(current);
-           return current->saved_rsp ? current->saved_rsp : current_rsp;
+       next = (current_slot == SCHED_INVALID_SLOT) ? first_ready_slot(cpu_index) : find_next_ready(current_slot, cpu_index);
+   }
+   while (next != SCHED_INVALID_SLOT) {
+       uint8_t expected_state = MYAOS_PROC_READY;
+       if (mya_atomic_compare_exchange_u8(
+               &g_procs[next].state,
+               &expected_state,
+               MYAOS_PROC_RUNNING)) {
+           break;
        }
-       g_resched_mode = RESCHED_NONE;
-       return current_rsp;
+       next = find_next_ready(next, cpu_index);
+   }
+   if (next == SCHED_INVALID_SLOT) {
+       sched_proc_t* idle = find_proc_by_pid(0);
+
+       if (idle && idle->used && !idle->exited &&
+           proc_can_run_on_cpu(idle, cpu_index)) {
+           if (idle->state != MYAOS_PROC_READY) {
+               idle->state = MYAOS_PROC_READY;
+           }
+           if (idle->sched_budget == 0u) {
+               idle->sched_budget = priority_budget(idle->priority);
+           }
+           next = (uint32_t)(idle - g_procs);
+       }
+   }
+   if (next == SCHED_INVALID_SLOT) {
+        if (current && current->used && !current->exited &&
+            (current->state == MYAOS_PROC_READY || current->state == MYAOS_PROC_RUNNING) &&
+            proc_can_run_on_cpu(current, cpu_index)) {
+            current->state = MYAOS_PROC_RUNNING;
+            *last_switch_tick = tick_now;
+            *resched_mode = RESCHED_NONE;
+            gdt_set_kernel_stack(current->kernel_stack_top);
+            (void)paging_switch_to(current->page_table_cr3);
+            load_proc_fs_base(current);
+            return current->saved_rsp ? current->saved_rsp : current_rsp;
+        }
+        if (current && current->exited) {
+            sched_proc_t* idle = find_proc_by_pid(0);
+
+            if (idle && idle->used && !idle->exited && proc_can_run_on_cpu(idle, cpu_index)) {
+                uint32_t idle_slot = (uint32_t)(idle - g_procs);
+
+                if (idle->state != MYAOS_PROC_READY) {
+                    idle->state = MYAOS_PROC_READY;
+                }
+                g_current_slots[cpu_index] = idle_slot;
+                if (idle->sched_budget > 0u) {
+                    idle->sched_budget--;
+                }
+                idle->run_count++;
+                idle->last_run_tick = tick_now;
+                *last_switch_tick = tick_now;
+                *resched_mode = RESCHED_NONE;
+                gdt_set_kernel_stack(idle->kernel_stack_top);
+                (void)paging_switch_to(idle->page_table_cr3);
+                load_proc_fs_base(idle);
+                return idle->saved_rsp ? idle->saved_rsp : current_rsp;
+            }
+        }
+        *resched_mode = RESCHED_NONE;
+        return current_rsp;
    }
 
-   g_current_slot = next;
-   g_procs[next].state = MYAOS_PROC_RUNNING;
+   (void)allow_timer_preempt;
+   g_current_slots[cpu_index] = next;
    if (g_procs[next].sched_budget > 0u) {
        g_procs[next].sched_budget--;
    }
    g_procs[next].run_count++;
    g_procs[next].last_run_tick = tick_now;
-   g_last_switch_tick = tick_now;
-   g_resched_mode = RESCHED_NONE;
+   *last_switch_tick = tick_now;
+   *resched_mode = RESCHED_NONE;
    gdt_set_kernel_stack(g_procs[next].kernel_stack_top);
    (void)paging_switch_to(g_procs[next].page_table_cr3);
    load_proc_fs_base(&g_procs[next]);
    return g_procs[next].saved_rsp;
 }
-
-__attribute__((noreturn)) void scheduler_restore_and_enter(uint64_t rsp) {
-   __asm__ __volatile__(
-       "mov %0, %%rsp\n"
-       "pop %%rax\n"
-       "pop %%rbx\n"
-       "pop %%rcx\n"
-       "pop %%rdx\n"
-       "pop %%rsi\n"
-       "pop %%rdi\n"
-       "pop %%rbp\n"
-       "pop %%r8\n"
-       "pop %%r9\n"
-       "pop %%r10\n"
-       "pop %%r11\n"
-       "pop %%r12\n"
-       "pop %%r13\n"
-       "pop %%r14\n"
-       "pop %%r15\n"
-       "add $16, %%rsp\n"
-       "iretq\n"
-       :
-       : "r"(rsp)
-       : "memory"
-   );
-
-   __builtin_unreachable();
-}
-

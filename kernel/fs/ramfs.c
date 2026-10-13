@@ -1,4 +1,5 @@
 #include "ramfs.h"
+#include "heap.h"
 #include <stddef.h>
 
 static size_t str_len(const char* s) {
@@ -20,6 +21,12 @@ static void str_copy(char* dst, const char* src, size_t dst_size) {
         i++;
     }
     dst[i] = '\0';
+}
+
+static void mem_copy(uint8_t* dst, const uint8_t* src, uint32_t size) {
+    for (uint32_t i = 0; i < size; i++) {
+        dst[i] = src[i];
+    }
 }
 
 static char to_lower_ascii(char c) {
@@ -60,22 +67,76 @@ static int name_is_valid(const char* name) {
     return 1;
 }
 
+static void ramfs_release_file(ramfs_file_t* f) {
+    if (!f) {
+        return;
+    }
+    if (f->data) {
+        kfree(f->data);
+    }
+    f->used = 0;
+    f->name[0] = '\0';
+    f->size = 0;
+    f->capacity = 0;
+    f->data = NULL;
+}
+
+static int ramfs_reserve(ramfs_file_t* f, uint32_t size) {
+    uint32_t new_capacity;
+    uint8_t* new_data;
+
+    if (!f || size > RAMFS_DATA_MAX) {
+        return -1;
+    }
+    if (size <= f->capacity) {
+        return 0;
+    }
+    if (size == 0u) {
+        return 0;
+    }
+
+    new_capacity = f->capacity ? f->capacity : 256u;
+    while (new_capacity < size) {
+        if (new_capacity >= RAMFS_DATA_MAX / 2u) {
+            new_capacity = RAMFS_DATA_MAX;
+            break;
+        }
+        new_capacity *= 2u;
+    }
+    if (new_capacity < size) {
+        return -1;
+    }
+
+    new_data = (uint8_t*)kmalloc(new_capacity);
+    if (!new_data) {
+        return -1;
+    }
+    if (f->data && f->size > 0u) {
+        mem_copy(new_data, f->data, f->size);
+    }
+    if (f->data) {
+        kfree(f->data);
+    }
+    f->data = new_data;
+    f->capacity = new_capacity;
+    return 0;
+}
+
 void ramfs_init(ramfs_t* fs) {
     for (uint32_t i = 0; i < RAMFS_MAX_FILES; i++) {
         fs->files[i].used = 0;
         fs->files[i].name[0] = '\0';
         fs->files[i].size = 0;
-        fs->files[i].data[0] = '\0';
+        fs->files[i].capacity = 0;
+        fs->files[i].data = NULL;
     }
 }
 
-int ramfs_write(ramfs_t* fs, const char* name, const char* data) {
+int ramfs_write(ramfs_t* fs, const char* name, const uint8_t* data, uint32_t size) {
     if (!name_is_valid(name)) {
         return -1;
     }
-
-    size_t data_len = str_len(data);
-    if (data_len >= (size_t)RAMFS_DATA_MAX) {
+    if (size > (uint32_t)RAMFS_DATA_MAX || (size != 0u && !data)) {
         return -2;
     }
 
@@ -91,8 +152,13 @@ int ramfs_write(ramfs_t* fs, const char* name, const char* data) {
         }
 
         if (str_eq_ci(f->name, name)) {
-            str_copy(f->data, data, sizeof(f->data));
-            f->size = (uint32_t)data_len;
+            if (ramfs_reserve(f, size) != 0) {
+                return -4;
+            }
+            if (size > 0u) {
+                mem_copy(f->data, data, size);
+            }
+            f->size = size;
             return 0;
         }
     }
@@ -102,14 +168,24 @@ int ramfs_write(ramfs_t* fs, const char* name, const char* data) {
     }
 
     ramfs_file_t* f = &fs->files[(uint32_t)free_slot];
+    f->used = 0;
+    f->name[0] = '\0';
+    f->size = 0;
+    f->capacity = 0;
+    f->data = NULL;
+    if (ramfs_reserve(f, size) != 0) {
+        return -4;
+    }
     f->used = 1;
     str_copy(f->name, name, sizeof(f->name));
-    str_copy(f->data, data, sizeof(f->data));
-    f->size = (uint32_t)data_len;
+    if (size > 0u) {
+        mem_copy(f->data, data, size);
+    }
+    f->size = size;
     return 0;
 }
 
-int ramfs_read(const ramfs_t* fs, const char* name, const char** out_data, uint32_t* out_size) {
+int ramfs_read(const ramfs_t* fs, const char* name, const uint8_t** out_data, uint32_t* out_size) {
     for (uint32_t i = 0; i < RAMFS_MAX_FILES; i++) {
         const ramfs_file_t* f = &fs->files[i];
         if (!f->used) {
@@ -134,10 +210,7 @@ int ramfs_remove(ramfs_t* fs, const char* name) {
         }
 
         if (str_eq_ci(f->name, name)) {
-            f->used = 0;
-            f->name[0] = '\0';
-            f->size = 0;
-            f->data[0] = '\0';
+            ramfs_release_file(f);
             return 0;
         }
     }
@@ -146,7 +219,11 @@ int ramfs_remove(ramfs_t* fs, const char* name) {
 }
 
 void ramfs_clear(ramfs_t* fs) {
-    ramfs_init(fs);
+    for (uint32_t i = 0; i < RAMFS_MAX_FILES; i++) {
+        if (fs->files[i].used || fs->files[i].data) {
+            ramfs_release_file(&fs->files[i]);
+        }
+    }
 }
 
 uint32_t ramfs_count(const ramfs_t* fs) {

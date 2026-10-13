@@ -1,6 +1,7 @@
 #ifndef SCHEDULER_INTERNAL_H
 #define SCHEDULER_INTERNAL_H
 #include "scheduler.h"
+#include "apic.h"
 #include "elf.h"
 #include "gdt.h"
 #include "heap.h"
@@ -11,20 +12,22 @@
 #include "vfs.h"
 
 #define SCHED_MAX_PROCS 32u
+#define SCHED_MAX_CPUS 32u
 #define SCHED_STACK_SIZE 65536u
 #define SCHED_INVALID_SLOT 0xFFFFFFFFu
+#define SCHED_CPU_ANY 0xFFu
 #define PAGE_SIZE 4096ULL
 
 #define USER_REGION_BASE 0x0000008000000000ULL
-#define USER_REGION_STRIDE 0x0000000010000000ULL
+#define USER_REGION_STRIDE 0x0000000100000000ULL
 #define USER_TRAMPOLINE_OFFSET 0x00100000ULL
 #define USER_IMAGE_BASE_OFFSET 0x00200000ULL
-#define USER_ARGV_BASE_OFFSET 0x0C000000ULL
+#define USER_ARGV_BASE_OFFSET 0x00000000F0000000ULL
 #define USER_ARGV_SIZE 0x00100000ULL
-#define USER_STACK_TOP_OFFSET 0x0FF00000ULL
+#define USER_STACK_TOP_OFFSET 0x00000000FFF00000ULL
 #define USER_STACK_SIZE 0x00100000ULL
 #define USER_MMAP_MIN_OFFSET 0x01000000ULL
-#define SCHED_MAX_USER_MAPS 32u
+#define SCHED_MAX_USER_MAPS 512u
 #define USER_MAP_FLAG_SWAPPED 0x1u
 #define SCHED_MAX_PIPES 32u
 #define SCHED_MAX_PIPE_HANDLES 16u
@@ -43,8 +46,9 @@
 #define SCHED_PRIO_BUDGET_NORMAL 2u
 #define SCHED_PRIO_BUDGET_HIGH 4u
 #define SCHED_POSIX_S_IFREG 0100000u
-#define SCHED_LINUX_ARGV_MAX 64u
+#define SCHED_LINUX_ARGV_MAX 128u
 #define IA32_FS_BASE_MSR 0xC0000100u
+#define IA32_GS_BASE_MSR 0xC0000101u
 #define LINUX_AT_NULL 0u
 #define LINUX_AT_PHDR 3u
 #define LINUX_AT_PHENT 4u
@@ -128,10 +132,12 @@ typedef struct {
     uint8_t writable;
     uint8_t append;
     uint8_t dirty;
-    uint8_t reserved0[3];
-    uint32_t size;
+    uint8_t streaming;
+    uint8_t reserved0[2];
+    uint64_t size;
+    uint64_t offset;
     uint32_t capacity;
-    uint32_t offset;
+    uint32_t reserved1;
     char abs_path[MYAOS_PATH_MAX];
     uint8_t* data;
 } proc_file_handle_t;
@@ -174,9 +180,13 @@ typedef struct {
     uint64_t thread_arg;
     char name[SCHED_PROC_NAME_MAX];
     uint8_t state;
+    uint8_t exited;
     uint8_t background;
     uint8_t priority;
     uint8_t sched_budget;
+    uint8_t tty_index;
+    uint8_t cpu_affinity;
+    uint8_t tty_reserved[2];
     uint32_t cpu_limit_ticks;
     uint64_t vm_limit_bytes;
     uint64_t cpu_ticks_used;
@@ -193,6 +203,12 @@ typedef struct {
     uint32_t wait_notify_mask;
     uint32_t* wait_notify_out_ptr;
     uint64_t wait_notify_deadline;
+    uint8_t wait_address_active;
+    uint8_t wait_address_size;
+    uint16_t wait_address_reserved0;
+    uint32_t wait_address_reserved1;
+    uint64_t wait_address;
+    uint64_t wait_address_deadline;
     uint8_t wait_vfork;
     uint8_t wait_reserved0[7];
     char cwd[MYAOS_PATH_MAX];
@@ -217,6 +233,7 @@ typedef struct {
     uint64_t user_region_end;
     uint64_t user_mmap_next;
     uint64_t user_fs_base;
+    uint64_t user_gs_base;
     uint64_t linux_brk_base;
     uint64_t linux_brk_current;
     uint64_t linux_brk_limit;
@@ -240,16 +257,21 @@ extern sched_pipe_t g_pipes[SCHED_MAX_PIPES];
 extern sched_user_t g_users[SCHED_MAX_USERS];
 extern sched_shm_t g_shm[SCHED_MAX_SHM_SEGMENTS];
 extern uint32_t g_proc_count;
-extern uint32_t g_current_slot;
+extern uint32_t g_current_slots[SCHED_MAX_CPUS];
 extern uint32_t g_next_pid;
 extern uint32_t g_slice_ticks;
-extern uint64_t g_last_switch_tick;
+extern uint64_t g_last_switch_ticks[SCHED_MAX_CPUS];
 extern uint8_t g_started;
 extern uint16_t g_kernel_cs;
 extern uint16_t g_kernel_ss;
 extern uint16_t g_user_cs;
 extern uint16_t g_user_ss;
-extern volatile resched_mode_t g_resched_mode;
+extern volatile resched_mode_t g_resched_modes[SCHED_MAX_CPUS];
+
+uint32_t scheduler_cpu_index(void);
+uint32_t scheduler_current_slot_index(void);
+volatile resched_mode_t* scheduler_current_resched_ptr(void);
+uint64_t* scheduler_current_last_switch_ptr(void);
 
 uint64_t read_rflags(void);
 
@@ -325,19 +347,22 @@ void close_all_proc_file_handles(sched_proc_t* proc);
 
 proc_file_handle_t* proc_file_handle_for_fd(sched_proc_t* proc, int32_t fd, uint8_t required_mode);
 
-int slot_is_runnable(uint32_t slot);
+uint8_t proc_can_run_on_cpu(const sched_proc_t* proc, uint32_t cpu_index);
+
+int slot_is_runnable_on_cpu(uint32_t slot, uint32_t cpu_index);
 
 uint8_t sanitize_priority(uint8_t priority);
 
 uint8_t priority_budget(uint8_t priority);
 
-void replenish_ready_budgets(void);
+void replenish_ready_budgets(uint32_t cpu_index);
 
-uint32_t find_next_ready_with_budget(uint32_t from);
+uint32_t find_next_ready_with_budget(uint32_t from, uint32_t cpu_index);
+uint32_t find_next_ready_with_budget_group(uint32_t from, uint32_t cpu_index, uint32_t thread_group);
 
-uint32_t find_next_ready(uint32_t from);
+uint32_t find_next_ready(uint32_t from, uint32_t cpu_index);
 
-uint32_t first_ready_slot(void);
+uint32_t first_ready_slot(uint32_t cpu_index);
 
 void load_proc_fs_base(const sched_proc_t* proc);
 
@@ -396,7 +421,13 @@ void wake_vfork_parent(uint32_t parent_pid, uint32_t child_pid);
 
 int find_child_slot(uint32_t parent_pid, int32_t pid, uint8_t require_zombie);
 
-uint64_t schedule_switch(uint64_t current_rsp, uint64_t tick_now, uint8_t timer_preempt);
+uint64_t schedule_switch(
+    uint64_t current_rsp,
+    uint64_t tick_now,
+    uint8_t timer_preempt,
+    uint8_t allow_timer_preempt,
+    uint8_t nested_kernel_irq
+);
 
 __attribute__((noreturn)) void scheduler_restore_and_enter(uint64_t rsp);
 

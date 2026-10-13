@@ -1,6 +1,6 @@
 # ABI Freeze Policy (v1.x)
 
-Last updated: 2026-04-11
+Last updated: 2026-10-13
 
 This document defines the platform-compatibility contract for MyaOS v1.x.
 
@@ -72,4 +72,4 @@ These paths are treated as compatibility contract for v1.x.
 Runtime gate:
 
 - `scripts/test_baseline.sh` validates baseline commands in QEMU.
-
+- `scripts/test_abi_freeze.sh` compares syscall numbers 1–124 with the v1.17 lock and compiles layout assertions for append-only Windows foundation structures.

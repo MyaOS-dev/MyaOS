@@ -521,10 +521,9 @@ static void render_menu(
 
     mya_console_clear();
     mya_puts("\x1b[37;44m");
-    mya_putln("+--------------------------------------------------------------------------+");
-    print_box_line("                             GNU GRUB Style                                ", 0u);
-    print_box_line("                         MyaOS Resolution Chooser                          ", 0u);
-    mya_putln("+--------------------------------------------------------------------------+");
+    mya_putln("+------------------------------------------------------------------------+");
+    print_box_line("                         MyaOS Resolution Chooser                ", 0u);
+    mya_putln("+------------------------------------------------------------------------+");
 
     if (count == 0u) {
         print_box_line("No GOP modes available in /sys/fb_modes", 0u);
@@ -564,10 +563,10 @@ static void render_menu(
         }
     }
 
-    mya_putln("+--------------------------------------------------------------------------+");
+    mya_putln("+------------------------------------------------------------------------+");
     print_box_line("Keys: Up/Down or j/k, Enter=save mode, a=save auto, q/Esc=quit", 0u);
     print_box_line("Changes apply on next boot", 0u);
-    mya_putln("+--------------------------------------------------------------------------+");
+    mya_putln("+------------------------------------------------------------------------+");
     mya_puts("\x1b[0m");
 }
 

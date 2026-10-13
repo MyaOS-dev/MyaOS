@@ -22,11 +22,12 @@
 static boot_info_t* g_boot;
 
 #define SYSCALL_REDIRECT_MAX_FILE (256u * 1024u)
-#define SYSCALL_ARGC_MAX 32
+#define SYSCALL_ARGC_MAX 128
 #define SYSCALL_USER_STR_MAX 256u
 #define SYSCALL_GFX_TEXT_MAX 240u
 #define SYSCALL_GFX_BATCH_MAX 256u
 #define SYSCALL_GFX_BLIT_MAX_BYTES (128u * 1024u * 1024u)
+#define SYSCALL_RANDOM_MAX_BYTES (1024u * 1024u)
 
 static void mem_copy(void* dst, const void* src, size_t size) {
     uint8_t* out = (uint8_t*)dst;
@@ -41,6 +42,63 @@ static void mem_zero(void* dst, size_t size) {
     for (size_t i = 0; i < size; i++) {
         out[i] = 0u;
     }
+}
+
+static void cpuid_local(uint32_t leaf, uint32_t subleaf, uint32_t* eax, uint32_t* ebx, uint32_t* ecx, uint32_t* edx) {
+    uint32_t a;
+    uint32_t b;
+    uint32_t c;
+    uint32_t d;
+    __asm__ __volatile__("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(leaf), "c"(subleaf));
+    if (eax) *eax = a;
+    if (ebx) *ebx = b;
+    if (ecx) *ecx = c;
+    if (edx) *edx = d;
+}
+
+static int cpu_random_u64(uint64_t* out) {
+    uint32_t max_basic = 0u;
+    uint32_t ebx = 0u;
+    uint32_t ecx = 0u;
+    uint8_t ok = 0u;
+    uint8_t has_rdseed = 0u;
+    uint8_t has_rdrand = 0u;
+
+    if (!out) return -1;
+    cpuid_local(0u, 0u, &max_basic, NULL, NULL, NULL);
+    if (max_basic >= 1u) {
+        cpuid_local(1u, 0u, NULL, NULL, &ecx, NULL);
+        has_rdrand = (ecx & (1u << 30u)) ? 1u : 0u;
+    }
+    if (max_basic >= 7u) {
+        cpuid_local(7u, 0u, NULL, &ebx, NULL, NULL);
+        has_rdseed = (ebx & (1u << 18u)) ? 1u : 0u;
+    }
+    for (uint32_t attempt = 0u; attempt < 16u; attempt++) {
+        if (has_rdseed) {
+            __asm__ __volatile__("rdseed %0; setc %1" : "=r"(*out), "=qm"(ok) : : "cc");
+        } else if (has_rdrand) {
+            __asm__ __volatile__("rdrand %0; setc %1" : "=r"(*out), "=qm"(ok) : : "cc");
+        } else {
+            return -1;
+        }
+        if (ok) return 0;
+        __asm__ __volatile__("pause");
+    }
+    return -1;
+}
+
+static int secure_random_fill(uint8_t* out, uint32_t size) {
+    uint32_t offset = 0u;
+    while (offset < size) {
+        uint64_t value;
+        uint32_t chunk = size - offset;
+        if (cpu_random_u64(&value) != 0) return -1;
+        if (chunk > sizeof(value)) chunk = sizeof(value);
+        mem_copy(out + offset, &value, chunk);
+        offset += chunk;
+    }
+    return 0;
 }
 
 static int user_range_valid(uint64_t addr, uint64_t size, uint8_t writable) {
@@ -3539,20 +3597,40 @@ int64_t syscall_dispatch(
     case MYAOS_SYS_INPUT_WAIT: {
         uint32_t timeout_ticks = (uint32_t)arg0;
         uint32_t* out_bits = (uint32_t*)(uintptr_t)arg1;
+        uint64_t start_tick;
+        uint64_t deadline;
 
         if (!out_bits || !user_ptr_writable(out_bits, sizeof(*out_bits))) {
             return -1;
         }
 
         *out_bits = 0u;
-        if (keyboard_event_pending() != 0u) {
-            *out_bits = MYAOS_EVENT_INPUT_KEYBOARD;
-            return 0;
-        }
         if (timeout_ticks == 0u) {
             return -1;
         }
-        return scheduler_notify_wait(MYAOS_EVENT_INPUT_KEYBOARD, timeout_ticks, 1u, out_bits);
+
+        start_tick = timer_ticks();
+        deadline = start_tick + (uint64_t)timeout_ticks;
+        if (deadline < start_tick) {
+            deadline = UINT64_MAX;
+        }
+
+        for (;;) {
+            uint64_t now;
+
+            if (keyboard_event_pending() != 0u) {
+                *out_bits = MYAOS_EVENT_INPUT_KEYBOARD;
+                return 0;
+            }
+            now = timer_ticks();
+            if (now >= deadline) {
+                return -1;
+            }
+            scheduler_sleep_current(1u);
+        }
+
+        /* Unreachable; keep compiler happy in freestanding mode. */
+        return -1;
     }
     case MYAOS_SYS_TIME_TICKS:
         return (int64_t)timer_ticks();
@@ -3851,6 +3929,82 @@ int64_t syscall_dispatch(
             return -1;
         }
         return scheduler_mem_unmap_current(arg0);
+    case MYAOS_SYS_MEM_MAP_EX: {
+        myaos_mem_map_ex_t request;
+        uint64_t mapped_addr = 0u;
+        if (!scheduler_current_is_user_mode() || arg0 == 0u ||
+            !user_ptr_readable((const void*)(uintptr_t)arg0, sizeof(request))) {
+            return -1;
+        }
+        mem_copy(&request, (const void*)(uintptr_t)arg0, sizeof(request));
+        if (scheduler_mem_map_ex_current(&request, &mapped_addr) != 0) {
+            return -1;
+        }
+        return (int64_t)mapped_addr;
+    }
+    case MYAOS_SYS_MEM_PROTECT:
+        if (!scheduler_current_is_user_mode() ||
+            (arg3 != 0u && !user_ptr_writable((void*)(uintptr_t)arg3, sizeof(uint32_t)))) {
+            return -1;
+        }
+        return scheduler_mem_protect_current(
+            arg0,
+            arg1,
+            (uint32_t)arg2,
+            (uint32_t*)(uintptr_t)arg3
+        );
+    case MYAOS_SYS_MEM_QUERY: {
+        myaos_mem_query_t query;
+        myaos_mem_query_t* out = (myaos_mem_query_t*)(uintptr_t)arg1;
+        if (!scheduler_current_is_user_mode() || arg0 == 0u || !out ||
+            !user_ptr_readable(out, sizeof(uint32_t)) ||
+            !user_ptr_writable(out, sizeof(query))) {
+            return -1;
+        }
+        mem_zero(&query, sizeof(query));
+        query.size = out->size;
+        query.version = out->version;
+        if (scheduler_mem_query_current(arg0, &query) != 0) {
+            return -1;
+        }
+        mem_copy(out, &query, sizeof(query));
+        return 0;
+    }
+    case MYAOS_SYS_THREAD_SET_GS:
+        if (!scheduler_current_is_user_mode() ||
+            (arg0 != 0u && !user_ptr_readable((const void*)(uintptr_t)arg0, 1u))) {
+            return -1;
+        }
+        return scheduler_user_gs_base_set(arg0);
+    case MYAOS_SYS_THREAD_SET_FS:
+        if (!scheduler_current_is_user_mode() ||
+            (arg0 != 0u && !user_ptr_readable((const void*)(uintptr_t)arg0, 1u))) {
+            return -1;
+        }
+        return scheduler_user_fs_base_set(arg0);
+    case MYAOS_SYS_RANDOM:
+        if (!scheduler_current_is_user_mode() || arg1 > SYSCALL_RANDOM_MAX_BYTES ||
+            (arg1 != 0u && !user_ptr_writable((void*)(uintptr_t)arg0, arg1))) {
+            return -1;
+        }
+        return secure_random_fill((uint8_t*)(uintptr_t)arg0, (uint32_t)arg1);
+    case MYAOS_SYS_WAIT_ADDRESS: {
+        uint64_t expected = 0u;
+        if (!scheduler_current_is_user_mode() ||
+            (arg2 != 1u && arg2 != 2u && arg2 != 4u && arg2 != 8u) ||
+            !user_ptr_readable((const void*)(uintptr_t)arg0, arg2) ||
+            !user_ptr_readable((const void*)(uintptr_t)arg1, arg2)) {
+            return -1;
+        }
+        mem_copy(&expected, (const void*)(uintptr_t)arg1, (size_t)arg2);
+        return scheduler_wait_address_current(arg0, expected, (uint32_t)arg2, arg3);
+    }
+    case MYAOS_SYS_WAKE_ADDRESS:
+        if (!scheduler_current_is_user_mode() ||
+            !user_ptr_readable((const void*)(uintptr_t)arg0, 1u)) {
+            return -1;
+        }
+        return scheduler_wake_address_current(arg0, (uint32_t)arg1);
     case MYAOS_SYS_MEM_SWAP_OUT:
         if (!scheduler_current_is_user_mode() || !module_is_loaded("swap")) {
             return -1;
@@ -4330,6 +4484,44 @@ int64_t syscall_dispatch(
         *((uint32_t*)(uintptr_t)arg2) = disk_id;
         return 0;
     }
+    case MYAOS_SYS_DEV_DISK_READ: {
+        uint32_t read = 0;
+
+        if (arg3 != 0 && arg2 == 0) {
+            return -1;
+        }
+        if (arg3 != 0 && !user_ptr_writable((void*)(uintptr_t)arg2, (uint32_t)arg3)) {
+            return -1;
+        }
+        if (arg4 != 0 && !user_ptr_writable((void*)(uintptr_t)arg4, sizeof(uint32_t))) {
+            return -1;
+        }
+        int rc = blockio_read_bytes((uint32_t)arg0, arg1, (void*)(uintptr_t)arg2, (uint32_t)arg3, &read);
+        if (arg4 != 0) {
+            *((uint32_t*)(uintptr_t)arg4) = read;
+        }
+        return rc;
+    }
+    case MYAOS_SYS_DEV_DISK_WRITE: {
+        uint32_t written = 0;
+
+        if (arg3 != 0 && arg2 == 0) {
+            return -1;
+        }
+        if (arg3 != 0 && !user_ptr_readable((const void*)(uintptr_t)arg2, (uint32_t)arg3)) {
+            return -1;
+        }
+        if (arg4 != 0 && !user_ptr_writable((void*)(uintptr_t)arg4, sizeof(uint32_t))) {
+            return -1;
+        }
+        int rc = blockio_write_bytes((uint32_t)arg0, arg1, (const void*)(uintptr_t)arg2, (uint32_t)arg3, &written);
+        if (arg4 != 0) {
+            *((uint32_t*)(uintptr_t)arg4) = written;
+        }
+        return rc;
+    }
+    case MYAOS_SYS_DEV_DISK_SYNC:
+        return blockio_sync_disk_id((uint32_t)arg0);
     case MYAOS_SYS_MOD_LIST:
         if (arg2 == 0 || (arg1 != 0 && arg0 == 0)) {
             return -1;
@@ -4395,14 +4587,16 @@ int64_t syscall_dispatch(
         return 0;
     }
     case MYAOS_SYS_SYS_HALT:
-        (void)vfs_sync_all();
-        (void)device_sync_all();
+        if (vfs_sync_all() != 0 || device_sync_all() != 0) {
+            return -1;
+        }
         for (;;) {
             __asm__ __volatile__("cli; hlt");
         }
     case MYAOS_SYS_SYS_REBOOT:
-        (void)vfs_sync_all();
-        (void)device_sync_all();
+        if (vfs_sync_all() != 0 || device_sync_all() != 0) {
+            return -1;
+        }
         if (g_boot) {
             power_reboot(g_boot);
         }

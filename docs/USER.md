@@ -4,7 +4,7 @@ See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for common failure scenarios and re
 
 ## Shell Basics
 
-- `msh` starts the shell.
+- `sh` starts the userspace shell.
 - Commands are resolved via `/cmd/*.cmd` manifests and `/bin/*.elf`.
 
 ## Baseline CLI Contract (v1.x)
@@ -50,16 +50,18 @@ Validation is part of `scripts/test_baseline.sh`.
 - `login root|user|guest` switch current process user
 - `chmod MODE PATH` update mode bits (octal)
 - `chown UID PATH` change owner (root only)
-- `update [INDEX]` update installed packages from repository index (`/repo/index.pkg` by default)
+- `update [INDEX]` alias for `pkg upgrade [INDEX]` (`/repo/index.pkg` by default)
 - `modctl [load|unload NAME]` list/load/unload kernel modules (executes module hooks)
 - `hotplug SIZE_MIB [BLOCK_SIZE]` add RAM-backed block disk at runtime
 - `kill PID [EXIT_CODE]` terminate process by pid
 - `sudo CMD [ARGS...]` run command with temporary root uid
 - `uname` print kernel name/arch
-- `compat CMD [ARGS...]` legacy shim (deprecated; use direct command or `lxrun`)
-- `lxrun /path/prog|prog [ARGS...]` run Linux ELF64 (x86_64) in compatibility mode (expanded syscall subset); if `prog` has no `/`, `lxrun` first tries current directory, then `/boot/assets`, `/assets`, `/`, `/boot/bin`, `/bin`
+- `compat CMD [ARGS...]` legacy shim (deprecated; use direct commands or `load`)
+- `load /path/prog|prog [ARGS...]` run Linux ELF64 (x86_64) in compatibility mode (expanded syscall subset); if `prog` has no `/`, `load` first tries current directory, then `/boot/assets`, `/assets`, `/`, `/bin`
+- `winrun [--winver=PROFILE] [--arch=auto|x64] [--dll-override=NAME=PATH] [--trace=loader] /path/program.exe|program [ARGS...]` run PE32+ x64 console programs through the current backend. Profiles cover Vista SP2 through Windows 11 and Server 2008 SP2 through Server 2025. Private DLLs, process environment/current-directory APIs and basic `CreateProcessA/W` execution are available; x86/WOW64, drivers and CLR are not enabled yet.
 - `man TOPIC` show manual page/topic help
 - `cc <args...>` compiler frontend wrapper (`/bin/tcc.elf` if installed)
+- `mcc <input.c> [-o output.elf]` in-system **native MCC1 compiler** (no `tcc` passthrough mode); current MCC1 subset supports multiple functions, up to 6 arguments, `int` locals plus pointer forms (`char*`, `const char*`, `void*`), assignments, `if/else`, `while`, `for`, `break/continue`, arithmetic/comparison/logical expressions (`&&`, `||`), `return`, user function calls, and `printf(\"...\")`/`puts(\"...\")`
 - `dbg <proc|tree|mem|net|log|sched> [args...]` debugging command dispatcher
 
 ## Package Management
@@ -73,8 +75,9 @@ Validation is part of `scripts/test_baseline.sh`.
 - `pkg avail [INDEX]` list repository entries
 - `pkg install-from NAME [INDEX]` install package by name from repository index
 - `pkg upgrade [INDEX]` upgrade installed packages from repository index
+- `pkg update [INDEX]` alias for `pkg upgrade [INDEX]`
 - `pkg downgrade NAME VERSION [INDEX]` install an older repository version
-- `pkg dry-run <install|install-from|upgrade|downgrade|remove> ...` show plan without applying
+- `pkg dry-run <install|install-from|upgrade|update|downgrade|remove> ...` show plan without applying
 - `pkg repo-init [INDEX]` create/initialize repository index
 - `pkg repo-add INDEX NAME VERSION PACKAGE_PATH_OR_URL [ABI]` add/update repository entry
 - `https://` downloads in `pkg/curl` work natively without proxy; optional HTTP forward proxy is available via `curl --proxy`

@@ -16,8 +16,8 @@ Checks:
 3. If loader prints `BOOT FAILURE`, follow suggested actions on screen.
 4. Verify files on boot volume:
    - `list /boot`
-   - `list /boot/bin`
-   - `list /boot/cmd`
+   - `list /bin`
+   - `list /cmd`
 5. Validate ABI compatibility:
    - `abi`
 
@@ -36,7 +36,7 @@ Checks:
 3. Confirm execute permissions:
    - `chmod 755 /bin/<name>.elf`
 4. Avoid deprecated migration shim:
-   - `compat` is legacy; prefer direct command name or `lxrun`.
+   - `compat` is legacy; prefer direct command names or `load` for Linux binaries.
 
 ## Program Fails To Start
 

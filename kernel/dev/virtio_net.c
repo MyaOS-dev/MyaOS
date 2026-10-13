@@ -1,5 +1,7 @@
 #include "virtio_net.h"
+#include "atomic.h"
 #include "device.h"
+#include "paging.h"
 #include "pci.h"
 #include <stddef.h>
 
@@ -117,7 +119,7 @@ static void cpu_relax(void) {
 }
 
 static void barrier(void) {
-    __sync_synchronize();
+    mya_atomic_fence();
 }
 
 static inline void io_out8(uint16_t port, uint8_t value) {
@@ -205,6 +207,7 @@ static const device_ops_t g_vnet_device_ops = {
 static int virtq_setup(uint16_t io_base, uint16_t queue_sel, uint8_t* mem, size_t mem_size, virtq_state_t* out_q) {
     uint16_t qsize;
     uintptr_t mem_base;
+    uint64_t mem_phys;
     uintptr_t avail_addr;
     uintptr_t used_addr;
     size_t avail_bytes;
@@ -222,6 +225,7 @@ static int virtq_setup(uint16_t io_base, uint16_t queue_sel, uint8_t* mem, size_
 
     mem_zero(mem, mem_size);
     mem_base = (uintptr_t)mem;
+    mem_phys = paging_ptr_to_phys(mem);
 
     out_q->size = qsize;
     out_q->desc = (volatile virtq_desc_t*)mem_base;
@@ -239,7 +243,7 @@ static int virtq_setup(uint16_t io_base, uint16_t queue_sel, uint8_t* mem, size_
     }
 
     out_q->last_used_idx = 0u;
-    io_out32((uint16_t)(io_base + VIRTIO_PCI_REG_QUEUE_PFN), (uint32_t)(mem_base >> 12));
+    io_out32((uint16_t)(io_base + VIRTIO_PCI_REG_QUEUE_PFN), (uint32_t)(mem_phys >> 12));
     return 0;
 }
 
@@ -359,7 +363,7 @@ int virtio_net_init_pci(uint8_t bus, uint8_t slot, uint8_t func, uint16_t dev_id
     g_vnet.tx_inflight = 0u;
 
     for (uint16_t i = 0; i < g_vnet.rx_desc_count; i++) {
-        g_vnet.rxq.desc[i].addr = (uint64_t)(uintptr_t)&g_rx_buf[i][0];
+        g_vnet.rxq.desc[i].addr = paging_ptr_to_phys(&g_rx_buf[i][0]);
         g_vnet.rxq.desc[i].len = (uint32_t)(VIRTIO_NET_HDR_LEN + VIRTIO_NET_FRAME_MAX);
         g_vnet.rxq.desc[i].flags = VIRTQ_DESC_F_WRITE;
         g_vnet.rxq.desc[i].next = 0u;
@@ -370,7 +374,7 @@ int virtio_net_init_pci(uint8_t bus, uint8_t slot, uint8_t func, uint16_t dev_id
     virtq_notify(io_base, VIRTIO_NET_Q_RX);
 
     for (uint16_t i = 0; i < g_vnet.tx_desc_count; i++) {
-        g_vnet.txq.desc[i].addr = (uint64_t)(uintptr_t)&g_tx_buf[i][0];
+        g_vnet.txq.desc[i].addr = paging_ptr_to_phys(&g_tx_buf[i][0]);
         g_vnet.txq.desc[i].len = 0u;
         g_vnet.txq.desc[i].flags = 0u;
         g_vnet.txq.desc[i].next = 0u;
@@ -436,7 +440,7 @@ int virtio_net_send_frame(const void* data, uint16_t len) {
     mem_copy(&g_tx_buf[desc_id][VIRTIO_NET_HDR_LEN], data, len);
     packet_len = (uint16_t)(VIRTIO_NET_HDR_LEN + len);
 
-    g_vnet.txq.desc[desc_id].addr = (uint64_t)(uintptr_t)&g_tx_buf[desc_id][0];
+    g_vnet.txq.desc[desc_id].addr = paging_ptr_to_phys(&g_tx_buf[desc_id][0]);
     g_vnet.txq.desc[desc_id].len = packet_len;
     g_vnet.txq.desc[desc_id].flags = 0u;
     g_vnet.txq.desc[desc_id].next = 0u;
@@ -492,7 +496,7 @@ int virtio_net_poll_frame(void* out_buf, uint16_t max_len, uint16_t* out_len) {
     }
     *out_len = copy_len;
 
-    g_vnet.rxq.desc[desc_id].addr = (uint64_t)(uintptr_t)&g_rx_buf[desc_id][0];
+    g_vnet.rxq.desc[desc_id].addr = paging_ptr_to_phys(&g_rx_buf[desc_id][0]);
     g_vnet.rxq.desc[desc_id].len = (uint32_t)(VIRTIO_NET_HDR_LEN + VIRTIO_NET_FRAME_MAX);
     g_vnet.rxq.desc[desc_id].flags = VIRTQ_DESC_F_WRITE;
     g_vnet.rxq.desc[desc_id].next = 0u;

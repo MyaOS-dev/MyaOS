@@ -5,7 +5,7 @@
 #define EDIT_LINE_MAX 256u
 
 static uint8_t g_file[EDIT_FILE_MAX];
-static uint8_t g_syntax_mode = 0u; /* 0=off, 1=c */
+static uint8_t g_syntax_mode = 0u; /* 0=off, 1=c... wait... why did I write this, it is understandable...*/
 
 static int str_eq(const char* a, const char* b) {
     size_t i = 0;

@@ -12,10 +12,12 @@
 #define MYA_DNS_PUBLIC2 0x01010101u /* 1.1.1.1 */
 #define MYA_DNS_RETRIES_PER_SERVER 3u
 
+/* MCC_INLINE mya_net_read_be16 */
 static inline uint16_t mya_net_read_be16(const uint8_t* p) {
     return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
 }
 
+/* MCC_INLINE mya_net_read_be32 */
 static inline uint32_t mya_net_read_be32(const uint8_t* p) {
     return ((uint32_t)p[0] << 24) |
            ((uint32_t)p[1] << 16) |
@@ -23,11 +25,13 @@ static inline uint32_t mya_net_read_be32(const uint8_t* p) {
            (uint32_t)p[3];
 }
 
+/* MCC_INLINE mya_net_write_be16 */
 static inline void mya_net_write_be16(uint8_t* p, uint16_t v) {
     p[0] = (uint8_t)((v >> 8) & 0xFFu);
     p[1] = (uint8_t)(v & 0xFFu);
 }
 
+/* MCC_INLINE mya_net_parse_u32_text */
 static inline int mya_net_parse_u32_text(const char* text, uint32_t* out) {
     uint64_t value = 0u;
 
@@ -38,6 +42,7 @@ static inline int mya_net_parse_u32_text(const char* text, uint32_t* out) {
     return 0;
 }
 
+/* MCC_INLINE mya_net_read_sys_u32 */
 static inline int mya_net_read_sys_u32(const char* key, uint32_t* out) {
     char path[MYAOS_PATH_MAX];
     uint8_t buf[64];
@@ -65,6 +70,7 @@ static inline int mya_net_read_sys_u32(const char* key, uint32_t* out) {
     return mya_net_parse_u32_text((const char*)buf, out);
 }
 
+/* MCC_INLINE mya_net_parse_ipv4 */
 static inline int mya_net_parse_ipv4(const char* text, uint32_t* out_ip) {
     uint32_t part = 0u;
     uint32_t value = 0u;
@@ -123,6 +129,7 @@ static inline int mya_net_parse_ipv4(const char* text, uint32_t* out_ip) {
     return 0;
 }
 
+/* MCC_INLINE mya_net_print_ipv4 */
 static inline void mya_net_print_ipv4(uint32_t ip) {
     mya_put_u32((ip >> 24) & 0xFFu);
     mya_puts(".");
@@ -133,6 +140,7 @@ static inline void mya_net_print_ipv4(uint32_t ip) {
     mya_put_u32(ip & 0xFFu);
 }
 
+/* MCC_INLINE mya_net_default_dns_ip */
 static inline int mya_net_default_dns_ip(uint32_t* out_dns_ip) {
     uint32_t dns_ip = 0u;
 
@@ -148,6 +156,7 @@ static inline int mya_net_default_dns_ip(uint32_t* out_dns_ip) {
     return 0;
 }
 
+/* MCC_INLINE mya_dns_skip_name */
 static inline int mya_dns_skip_name(const uint8_t* msg, uint32_t size, uint32_t* io_off) {
     uint32_t walk;
     uint8_t jumped = 0u;
@@ -205,6 +214,7 @@ static inline int mya_dns_skip_name(const uint8_t* msg, uint32_t size, uint32_t*
     return -1;
 }
 
+/* MCC_INLINE mya_dns_build_query */
 static inline int mya_dns_build_query(const char* host, uint16_t txid, uint8_t* out_packet, uint32_t* out_len) {
     uint32_t host_len = 0u;
     uint32_t pos = 0u;
@@ -283,6 +293,7 @@ static inline int mya_dns_build_query(const char* host, uint16_t txid, uint8_t* 
     return 0;
 }
 
+/* MCC_INLINE mya_dns_parse_response */
 static inline int mya_dns_parse_response(
     const uint8_t* packet,
     uint32_t packet_len,
@@ -347,6 +358,7 @@ static inline int mya_dns_parse_response(
     return -1;
 }
 
+/* MCC_INLINE mya_dns_resolve_ipv4 */
 static inline int mya_dns_resolve_ipv4(const char* host, uint32_t timeout_polls, uint32_t* out_ip) {
     uint32_t dns_ip = 0u;
     uint32_t gateway_ip = 0u;

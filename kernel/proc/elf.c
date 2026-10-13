@@ -5,12 +5,17 @@
 
 #define ELF_MAX_FILE_SIZE (32u * 1024u * 1024u)
 #define PT_LOAD 1u
+#define PT_DYNAMIC 2u
 #define PT_INTERP 3u
 #define PT_PHDR 6u
 #define ET_EXEC 2u
 #define ET_DYN 3u
 #define EM_X86_64 62u
 #define ELF_LIST_SCAN_MAX 256u
+#define DT_NULL 0u
+#define DT_RELA 7u
+#define DT_RELASZ 8u
+#define DT_RELAENT 9u
 
 typedef unsigned char Elf64_Byte;
 typedef uint16_t Elf64_Half;
@@ -46,6 +51,14 @@ typedef struct {
     Elf64_Xword p_memsz;
     Elf64_Xword p_align;
 } Elf64_Phdr;
+
+typedef struct {
+    Elf64_Xword d_tag;
+    union {
+        Elf64_Xword d_val;
+        Elf64_Addr d_ptr;
+    } d_un;
+} Elf64_Dyn;
 
 static uint64_t align_up(uint64_t value, uint64_t align) {
     if (align == 0) {
@@ -182,6 +195,8 @@ int elf_load_from_vfs(const char* cwd, const char* path, elf_image_t* out) {
     uint64_t min_vaddr = ~0ULL;
     uint64_t max_vaddr = 0;
     uint64_t phdr_vaddr = 0u;
+    uint64_t dynamic_vaddr = 0u;
+    uint64_t dynamic_memsz = 0u;
     uint8_t* image;
     uint64_t image_size;
 
@@ -197,6 +212,9 @@ int elf_load_from_vfs(const char* cwd, const char* path, elf_image_t* out) {
     out->phdr_vaddr = 0u;
     out->phentsize = 0u;
     out->phnum = 0u;
+    out->rela_vaddr = 0u;
+    out->rela_size = 0u;
+    out->rela_ent = 0u;
     out->interp[0] = '\0';
 
     if (vfs_probe_file_size(cwd, path, &file_cap) != 0) {
@@ -262,6 +280,9 @@ int elf_load_from_vfs(const char* cwd, const char* path, elf_image_t* out) {
             }
         } else if (phdrs[i].p_type == PT_PHDR && phdrs[i].p_memsz >= (uint64_t)ehdr->e_phnum * (uint64_t)sizeof(Elf64_Phdr)) {
             phdr_vaddr = phdrs[i].p_vaddr;
+        } else if (phdrs[i].p_type == PT_DYNAMIC && phdrs[i].p_memsz >= (uint64_t)sizeof(Elf64_Dyn)) {
+            dynamic_vaddr = phdrs[i].p_vaddr;
+            dynamic_memsz = phdrs[i].p_memsz;
         }
         if (phdrs[i].p_type != PT_LOAD) {
             continue;
@@ -334,6 +355,41 @@ int elf_load_from_vfs(const char* cwd, const char* path, elf_image_t* out) {
     out->phdr_vaddr = phdr_vaddr;
     out->phentsize = ehdr->e_phentsize;
     out->phnum = ehdr->e_phnum;
+
+    if (dynamic_memsz >= (uint64_t)sizeof(Elf64_Dyn)) {
+        uint64_t dyn_off;
+        uint64_t dyn_count;
+        Elf64_Dyn* dyn;
+
+        if (dynamic_vaddr < min_vaddr || dynamic_vaddr + dynamic_memsz < dynamic_vaddr ||
+            dynamic_vaddr + dynamic_memsz > max_vaddr) {
+            kfree(image);
+            kfree(file_buf);
+            return -1;
+        }
+
+        dyn_off = dynamic_vaddr - min_vaddr;
+        if (dyn_off > image_size || dynamic_memsz > image_size - dyn_off) {
+            kfree(image);
+            kfree(file_buf);
+            return -1;
+        }
+        dyn = (Elf64_Dyn*)(void*)(image + dyn_off);
+        dyn_count = dynamic_memsz / (uint64_t)sizeof(Elf64_Dyn);
+
+        for (uint64_t i = 0u; i < dyn_count; i++) {
+            if (dyn[i].d_tag == DT_NULL) {
+                break;
+            }
+            if (dyn[i].d_tag == DT_RELA) {
+                out->rela_vaddr = dyn[i].d_un.d_ptr;
+            } else if (dyn[i].d_tag == DT_RELASZ) {
+                out->rela_size = dyn[i].d_un.d_val;
+            } else if (dyn[i].d_tag == DT_RELAENT) {
+                out->rela_ent = dyn[i].d_un.d_val;
+            }
+        }
+    }
 
     kfree(file_buf);
     return 0;

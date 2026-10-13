@@ -42,7 +42,12 @@ void scheduler_exit_current(int32_t exit_code);
 void scheduler_kill_current(int32_t exit_code);
 void scheduler_yield_current(void);
 void scheduler_sleep_current(uint64_t ticks);
-uint64_t scheduler_on_timer_interrupt(uint64_t current_rsp, uint64_t tick_now);
+uint64_t scheduler_on_timer_interrupt(
+    uint64_t current_rsp,
+    uint64_t tick_now,
+    uint8_t from_user,
+    uint8_t nested_kernel_irq
+);
 uint64_t scheduler_on_syscall_complete(uint64_t current_rsp, uint64_t tick_now);
 int scheduler_reschedule_pending(void);
 void scheduler_task_bootstrap(void);
@@ -81,6 +86,9 @@ int scheduler_shm_close(int32_t id);
 int scheduler_stdout_redirect_info(char* out_path, size_t out_size, uint8_t* out_append, uint8_t* out_truncate_now);
 void scheduler_stdout_redirect_mark_truncated(void);
 int scheduler_mem_map_current(uint64_t size, uint8_t writable, uint64_t* out_addr);
+int scheduler_mem_map_ex_current(const myaos_mem_map_ex_t* request, uint64_t* out_addr);
+int scheduler_mem_protect_current(uint64_t addr, uint64_t size, uint32_t protection, uint32_t* out_old);
+int scheduler_mem_query_current(uint64_t addr, myaos_mem_query_t* out);
 int scheduler_mem_unmap_current(uint64_t addr);
 int scheduler_mem_swap_out_current(uint64_t addr);
 int scheduler_mem_swap_in_current(uint64_t addr);
@@ -88,6 +96,8 @@ uint32_t scheduler_current_uid(void);
 int scheduler_login_current(const char* user_name);
 int scheduler_current_is_user_mode(void);
 int scheduler_current_user_region(uint64_t* out_base, uint64_t* out_end);
+uint32_t scheduler_current_tty(void);
+int scheduler_set_tty_pid(int32_t pid, uint32_t tty_index);
 const char* scheduler_current_cwd(void);
 int scheduler_setcwd_current(const char* abs_path);
 int scheduler_getcwd_current(char* out, size_t out_size);
@@ -95,6 +105,10 @@ int scheduler_current_linux_compat(void);
 int scheduler_linux_brk(uint64_t requested, uint64_t* out_brk);
 int scheduler_linux_fs_base_set(uint64_t fs_base);
 int scheduler_linux_fs_base_get(uint64_t* out_fs_base);
+int scheduler_user_gs_base_set(uint64_t gs_base);
+int scheduler_user_fs_base_set(uint64_t fs_base);
+int scheduler_wait_address_current(uint64_t address, uint64_t expected, uint32_t size, uint64_t timeout_ticks);
+int scheduler_wake_address_current(uint64_t address, uint32_t count);
 int scheduler_linux_clone_current(
     uint64_t frame_rsp,
     uint64_t flags,

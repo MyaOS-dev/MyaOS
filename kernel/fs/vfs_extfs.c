@@ -265,13 +265,20 @@ static int ext_ops_is_dir(void* ctx, const char* path) {
     return entry.is_dir ? 1 : 0;
 }
 
+static int ext_writeback_available(const vfs_extfs_t* mount) {
+    if (!mount || !mount->disk) {
+        return 0;
+    }
+    return blockio_writeback_available(mount->disk);
+}
+
 static int ext_ops_sync(void* ctx) {
     vfs_extfs_t* mount = (vfs_extfs_t*)ctx;
 
     if (!mount || !mount->fs.dirty) {
         return 0;
     }
-    if (!mount->disk) {
+    if (!ext_writeback_available(mount)) {
         return -1;
     }
     if (blockio_writeback_disk(mount->disk) != 0) {
@@ -279,6 +286,10 @@ static int ext_ops_sync(void* ctx) {
     }
     mount->fs.dirty = 0;
     return 0;
+}
+
+static int ext_ops_can_persist_write(void* ctx) {
+    return ext_writeback_available((const vfs_extfs_t*)ctx) ? 1 : 0;
 }
 
 static const vfs_ops_t g_ext_ops = {
@@ -290,6 +301,7 @@ static const vfs_ops_t g_ext_ops = {
     .remove = ext_ops_remove,
     .is_dir = ext_ops_is_dir,
     .sync = ext_ops_sync,
+    .can_persist_write = ext_ops_can_persist_write,
 };
 
 int vfs_extfs_mount_disk(vfs_extfs_t* mount, const blockio_disk_t* disk) {

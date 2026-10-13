@@ -30,16 +30,18 @@ void scheduler_init(uint32_t slice_ticks) {
     str_copy(g_users[2].name, "guest", sizeof(g_users[2].name));
 
     g_proc_count = 0;
-    g_current_slot = SCHED_INVALID_SLOT;
+    for (uint32_t i = 0; i < SCHED_MAX_CPUS; i++) {
+        g_current_slots[i] = SCHED_INVALID_SLOT;
+        g_last_switch_ticks[i] = 0u;
+        g_resched_modes[i] = RESCHED_NONE;
+    }
     g_next_pid = 1;
     g_slice_ticks = slice_ticks;
-    g_last_switch_tick = 0;
     g_started = 0;
     g_kernel_cs = gdt_kernel_code_selector();
     g_kernel_ss = gdt_kernel_data_selector();
     g_user_cs = gdt_user_code_selector();
     g_user_ss = gdt_user_data_selector();
-    g_resched_mode = RESCHED_NONE;
 }
 
 int scheduler_spawn_kernel(
@@ -52,12 +54,26 @@ int scheduler_spawn_kernel(
 ) {
     int slot = alloc_proc_slot();
     uint32_t ppid = current_proc() ? current_proc()->pid : 0;
+    uint8_t bootstrap_idle = 0u;
 
-    if (slot < 0 || !entry) {
+    if (slot < 0) {
+        return -1;
+    }
+    if (!entry) {
         return -1;
     }
     if (init_proc_common((uint32_t)slot, name, argc, argv, scheduler_current_cwd(), background, ppid) != 0) {
         return -1;
+    }
+    g_procs[slot].cpu_affinity = 0u;
+
+    /* Reserve PID 0 for the very first idle kernel task. */
+    if (ppid == 0u && g_proc_count == 1u && name && str_eq(name, "idle") && g_procs[slot].pid == 1u) {
+        bootstrap_idle = 1u;
+        g_procs[slot].pid = 0u;
+        g_procs[slot].ppid = 0u;
+        g_procs[slot].thread_group = 0u;
+        g_next_pid = 1u;
     }
 
     g_procs[slot].entry = entry;
@@ -67,9 +83,10 @@ int scheduler_spawn_kernel(
         release_proc_slot(&g_procs[slot]);
         return -1;
     }
+    g_procs[slot].state = MYAOS_PROC_READY;
 
     if (out_pid) {
-        *out_pid = (int32_t)g_procs[slot].pid;
+        *out_pid = bootstrap_idle ? 0 : (int32_t)g_procs[slot].pid;
     }
     return 0;
 }
@@ -129,8 +146,8 @@ int scheduler_spawn_program_ex(
     elf_image_t interp_image;
     uint8_t use_interp = 0u;
     char name[SCHED_PROC_NAME_MAX];
-    char fallback_path[MYAOS_PATH_MAX];
     const char* load_path = path;
+    char ls_compat_path[MYAOS_PATH_MAX];
     uint32_t ppid = current_proc() ? current_proc()->pid : 0;
     const char* proc_cwd = cwd && cwd[0] ? cwd : scheduler_current_cwd();
     uint8_t background = (opts && (opts->flags & MYAOS_SPAWN_BACKGROUND) != 0u) ? 1u : 0u;
@@ -140,23 +157,12 @@ int scheduler_spawn_program_ex(
     if (slot < 0) {
         return -1;
     }
+    if (path && (str_eq(path, "/bin/ls") || str_eq(path, "/boot/bin/ls"))) {
+        str_copy(ls_compat_path, "/bin/list.elf", sizeof(ls_compat_path));
+        load_path = ls_compat_path;
+    }
     if (vfs_can_exec(proc_cwd, load_path) != 0 || elf_load_from_vfs(proc_cwd, load_path, &image) != 0) {
-        if (!str_starts_with(path, "/bin/")) {
-            return -1;
-        }
-        str_copy(fallback_path, "/boot/bin/", sizeof(fallback_path));
-        {
-            size_t base = str_len(fallback_path);
-            const char* suffix = path + 5;
-            for (size_t i = 0; suffix[i] && base + 1u < sizeof(fallback_path); i++) {
-                fallback_path[base++] = suffix[i];
-            }
-            fallback_path[base] = '\0';
-        }
-        load_path = fallback_path;
-        if (vfs_can_exec(proc_cwd, load_path) != 0 || elf_load_from_vfs(proc_cwd, load_path, &image) != 0) {
-            return -1;
-        }
+        return -1;
     }
 
     basename_copy(name, load_path, sizeof(name));
@@ -164,6 +170,7 @@ int scheduler_spawn_program_ex(
         elf_unload(&image);
         return -1;
     }
+    g_procs[slot].state = MYAOS_PROC_BLOCKED;
     apply_spawn_opts(&g_procs[slot], background, opts);
     if (g_procs[slot].linux_compat && image.interp[0]) {
         if (load_linux_interpreter_image(image.interp, &interp_image) != 0) {
@@ -200,6 +207,7 @@ int scheduler_spawn_program_ex(
         }
         return -1;
     }
+    g_procs[slot].state = MYAOS_PROC_READY;
 
     elf_unload(&image);
     if (use_interp) {
@@ -231,6 +239,7 @@ int scheduler_spawn_program(
 
 int scheduler_exec_current(const char* path, int argc, const char* const* argv) {
     sched_proc_t* proc = current_proc();
+    uint32_t current_slot = scheduler_current_slot_index();
     elf_image_t image;
     elf_image_t interp_image;
     uint8_t use_interp = 0u;
@@ -305,7 +314,7 @@ int scheduler_exec_current(const char* path, int argc, const char* const* argv) 
     proc->entry = NULL;
     proc->linux_compat = proc->linux_compat ? 1u : 0u;
 
-    if (setup_user_process_image(proc, g_current_slot, &image, use_interp ? &interp_image : NULL) != 0) {
+    if (setup_user_process_image(proc, current_slot, &image, use_interp ? &interp_image : NULL) != 0) {
         if (use_interp) {
             elf_unload(&interp_image);
         }
@@ -316,7 +325,7 @@ int scheduler_exec_current(const char* path, int argc, const char* const* argv) 
 
     basename_copy(proc->name, exec_path, sizeof(proc->name));
     proc->state = MYAOS_PROC_READY;
-    proc->saved_rsp = make_initial_context(g_current_slot);
+    proc->saved_rsp = make_initial_context(current_slot);
     if (proc->saved_rsp == 0) {
         if (use_interp) {
             elf_unload(&interp_image);
@@ -331,7 +340,7 @@ int scheduler_exec_current(const char* path, int argc, const char* const* argv) 
     }
     elf_unload(&image);
     wake_vfork_parent(proc->ppid, proc->pid);
-    g_resched_mode = RESCHED_DROP;
+    *scheduler_current_resched_ptr() = RESCHED_DROP;
     return 0;
 }
 
@@ -366,8 +375,12 @@ int scheduler_wait(int32_t pid, int32_t* exit_code) {
     proc->wait_notify_mask = 0u;
     proc->wait_notify_out_ptr = NULL;
     proc->wait_notify_deadline = 0u;
+    proc->wait_address_active = 0u;
+    proc->wait_address_size = 0u;
+    proc->wait_address = 0u;
+    proc->wait_address_deadline = 0u;
     proc->wait_vfork = 0u;
-    g_resched_mode = RESCHED_SAVE;
+    *scheduler_current_resched_ptr() = RESCHED_SAVE;
     return 0;
 }
 
@@ -398,6 +411,7 @@ int scheduler_wait_poll(int32_t pid, int32_t* exit_code) {
 
 int scheduler_kill_pid(int32_t pid, int32_t exit_code) {
     sched_proc_t* caller = current_proc();
+    uint32_t current_slot = scheduler_current_slot_index();
     int slot = find_proc_slot_by_pid(pid);
 
     if (slot < 0) {
@@ -414,12 +428,13 @@ int scheduler_kill_pid(int32_t pid, int32_t exit_code) {
         return -1;
     }
 
-    if ((uint32_t)slot == g_current_slot && caller == &g_procs[slot]) {
+    if ((uint32_t)slot == current_slot && caller == &g_procs[slot]) {
         scheduler_exit_current(exit_code);
         return 0;
     }
 
     g_procs[slot].exit_code = exit_code;
+    g_procs[slot].exited = 1u;
     g_procs[slot].state = MYAOS_PROC_ZOMBIE;
     g_procs[slot].wake_tick = 0;
     g_procs[slot].wait_pid = -1;
@@ -438,12 +453,14 @@ int scheduler_kill_pid(int32_t pid, int32_t exit_code) {
 
 void scheduler_exit_current(int32_t exit_code) {
     sched_proc_t* proc = current_proc();
+    uint32_t current_slot = scheduler_current_slot_index();
 
     if (!proc) {
         return;
     }
 
     proc->exit_code = exit_code;
+    proc->exited = 1u;
     proc->state = MYAOS_PROC_ZOMBIE;
     proc->wait_pid = -1;
     proc->wait_exit_ptr = NULL;
@@ -453,10 +470,16 @@ void scheduler_exit_current(int32_t exit_code) {
     proc->wait_notify_mask = 0u;
     proc->wait_notify_out_ptr = NULL;
     proc->wait_notify_deadline = 0u;
+    proc->wait_address_active = 0u;
+    proc->wait_address_size = 0u;
+    proc->wait_address = 0u;
+    proc->wait_address_deadline = 0u;
     proc->wait_vfork = 0u;
     wake_vfork_parent(proc->ppid, proc->pid);
-    maybe_wake_waiters(g_current_slot);
-    g_resched_mode = RESCHED_DROP;
+    maybe_wake_waiters(current_slot);
+    *scheduler_current_resched_ptr() = RESCHED_DROP;
+    proc->exited = 1u;
+    proc->state = MYAOS_PROC_ZOMBIE;
 }
 
 void scheduler_kill_current(int32_t exit_code) {
@@ -471,7 +494,7 @@ void scheduler_yield_current(void) {
     if (proc->state == MYAOS_PROC_RUNNING) {
         proc->state = MYAOS_PROC_READY;
     }
-    g_resched_mode = RESCHED_SAVE;
+    *scheduler_current_resched_ptr() = RESCHED_SAVE;
 }
 
 void scheduler_sleep_current(uint64_t ticks) {
@@ -487,22 +510,27 @@ void scheduler_sleep_current(uint64_t ticks) {
 
     proc->wake_tick = timer_ticks() + ticks;
     proc->state = MYAOS_PROC_SLEEPING;
-    g_resched_mode = RESCHED_SAVE;
+    *scheduler_current_resched_ptr() = RESCHED_SAVE;
 }
 
-uint64_t scheduler_on_timer_interrupt(uint64_t current_rsp, uint64_t tick_now) {
-    return schedule_switch(current_rsp, tick_now, 1);
+uint64_t scheduler_on_timer_interrupt(
+    uint64_t current_rsp,
+    uint64_t tick_now,
+    uint8_t from_user,
+    uint8_t nested_kernel_irq
+) {
+    return schedule_switch(current_rsp, tick_now, 1, from_user, nested_kernel_irq);
 }
 
 uint64_t scheduler_on_syscall_complete(uint64_t current_rsp, uint64_t tick_now) {
-    if (g_resched_mode == RESCHED_NONE) {
+    if (*scheduler_current_resched_ptr() == RESCHED_NONE) {
         return current_rsp;
     }
-    return schedule_switch(current_rsp, tick_now, 0);
+    return schedule_switch(current_rsp, tick_now, 0, 0u, 0u);
 }
 
 int scheduler_reschedule_pending(void) {
-    return g_resched_mode != RESCHED_NONE;
+    return *scheduler_current_resched_ptr() != RESCHED_NONE;
 }
 
 void scheduler_task_bootstrap(void) {
@@ -524,7 +552,9 @@ void scheduler_task_bootstrap(void) {
 }
 
 void scheduler_run(void) {
-    uint32_t first = first_ready_slot();
+    uint32_t cpu_index = scheduler_cpu_index();
+    uint32_t first = first_ready_slot(cpu_index);
+    uint64_t now_tick;
 
     if (first == SCHED_INVALID_SLOT) {
         for (;;) {
@@ -534,15 +564,16 @@ void scheduler_run(void) {
 
     __asm__ __volatile__("cli");
 
-    g_current_slot = first;
+    g_current_slots[cpu_index] = first;
     g_started = 1;
-    g_last_switch_tick = timer_ticks();
+    now_tick = timer_ticks();
+    g_last_switch_ticks[cpu_index] = now_tick;
     g_procs[first].state = MYAOS_PROC_RUNNING;
     if (g_procs[first].sched_budget > 0u) {
         g_procs[first].sched_budget--;
     }
     g_procs[first].run_count++;
-    g_procs[first].last_run_tick = g_last_switch_tick;
+    g_procs[first].last_run_tick = now_tick;
     gdt_set_kernel_stack(g_procs[first].kernel_stack_top);
     (void)paging_switch_to(g_procs[first].page_table_cr3);
     load_proc_fs_base(&g_procs[first]);
@@ -568,6 +599,13 @@ int scheduler_list_processes(myaos_proc_info_t* out, uint32_t max_entries, uint3
 
     for (uint32_t i = 0; i < SCHED_MAX_PROCS; i++) {
         if (!g_procs[i].used) {
+            continue;
+        }
+        if (g_procs[i].exited) {
+            continue;
+        }
+        /* Hide kernel-space tasks from user-visible process listings. */
+        if (!g_procs[i].user_mode) {
             continue;
         }
         if (count >= max_entries) {
@@ -596,4 +634,3 @@ int scheduler_list_processes(myaos_proc_info_t* out, uint32_t max_entries, uint3
     *out_count = count;
     return 0;
 }
-

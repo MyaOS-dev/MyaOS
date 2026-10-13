@@ -4,6 +4,7 @@
 #include "graphics.h"
 #include "heap.h"
 #include "log.h"
+#include "scheduler.h"
 #include <stddef.h>
 
 #ifndef MYAOS_DEBUG
@@ -239,6 +240,18 @@ static console_vt_t* console_vt_active(void) {
     return console_vt_get(g_console.active_vt);
 }
 
+static uint32_t console_output_tty_index(void) {
+    uint32_t tty_index = scheduler_current_tty();
+    if (tty_index < g_console.vt_count) {
+        return tty_index;
+    }
+    return g_console.active_vt;
+}
+
+static console_vt_t* console_vt_output(void) {
+    return console_vt_get(console_output_tty_index());
+}
+
 static uint8_t console_vt_is_active(const console_vt_t* vt) {
     return vt != NULL && vt == console_vt_active();
 }
@@ -442,9 +455,26 @@ static void console_scroll(console_vt_t* vt) {
             cell->fg = vt->fg;
             cell->bg = vt->bg;
         }
-        if (console_vt_is_active(vt) && g_console.mode == CONSOLE_MODE_TEXT) {
-            console_vt_render(vt);
+
+        if (!console_vt_is_active(vt) || g_console.mode != CONSOLE_MODE_TEXT) {
+            return;
         }
+
+        fb = &g_console.boot->fb;
+        pixels = (uint32_t*)(uintptr_t)fb->base;
+        if (fb->height <= FONT_HEIGHT) {
+            clear_screen(g_console.boot, vt->bg);
+            return;
+        }
+
+        stride = fb->pixels_per_scanline;
+        scroll_rows = FONT_HEIGHT;
+        move_count = (fb->height - scroll_rows) * stride;
+        clear_offset = move_count;
+        clear_count = scroll_rows * stride;
+
+        fb_copy_overlap(pixels, pixels + (scroll_rows * stride), move_count);
+        fb_fill(pixels + clear_offset, clear_count, vt->bg);
         return;
     }
 
@@ -717,7 +747,7 @@ void console_init(boot_info_t* boot, uint32_t fg, uint32_t bg) {
 }
 
 void console_reset(void) {
-    console_vt_t* vt = console_vt_active();
+    console_vt_t* vt = console_vt_output();
 
     if (!g_console.boot || !vt) {
         return;
@@ -736,7 +766,7 @@ void console_reset(void) {
 }
 
 void console_put_char(char c) {
-    console_vt_t* vt = console_vt_active();
+    console_vt_t* vt = console_vt_output();
 
     console_debug_putc(c);
 
@@ -843,7 +873,7 @@ void console_write_binary_as_text(const uint8_t* data, uint32_t size) {
 }
 
 void console_get_cursor(uint32_t* out_col, uint32_t* out_row) {
-    console_vt_t* vt = console_vt_active();
+    console_vt_t* vt = console_vt_output();
 
     if (out_col) {
         *out_col = vt ? vt->cursor_col : 0u;
@@ -858,7 +888,7 @@ uint32_t console_cols(void) {
 }
 
 void console_draw_cell(uint32_t col, uint32_t row, char c) {
-    console_vt_t* vt = console_vt_active();
+    console_vt_t* vt = console_vt_output();
     console_cell_t* cell;
     uint32_t fg;
     uint32_t bg;

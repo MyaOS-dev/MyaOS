@@ -9,7 +9,7 @@ cd "$ROOT_DIR"
 ./scripts/test_ntfs.sh
 
 required_docs=(
-  "README.md"
+  "docs/README.md"
   "docs/ABI.md"
   "docs/SUBSYSTEM_STATUS.md"
   "docs/SYSCALLS_OFFICIAL.md"

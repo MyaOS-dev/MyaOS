@@ -105,11 +105,12 @@ Default repository index path used by commands is `/repo/index.pkg`.
 - `pkg avail [index]`: list repo index entries (`index` can also be URL)
 - `pkg install-from <name> [index]`: install latest compatible package by name (`index` can also be URL)
 - `pkg upgrade [index]`: upgrade installed packages from repository (`index` can also be URL)
+- `pkg update [index]`: alias for `pkg upgrade` (`index` can also be URL)
 - `pkg downgrade <name> <version> [index]`: install selected older version (`index` can also be URL)
-- `pkg dry-run <install|install-from|upgrade|downgrade|remove> ...`: preview changes without writing files
+- `pkg dry-run <install|install-from|upgrade|update|downgrade|remove> ...`: preview changes without writing files
 - `pkg repo-init [index]`: initialize repository index file
 - `pkg repo-add <index> <name> <version> <pkg_path_or_url> [abi]`: add/update entry
-- `update [index]`: wrapper for `pkg upgrade`
+- `update [index]`: alias for `pkg upgrade`
 
 Installed package DB is stored in `/var/pkg/installed.db` and per-package metadata in `/var/pkg/<name>.meta`.
 For `https://` sources, downloader uses native TLS in `curl` directly; optional HTTP forward proxy mode is available in `curl` via `--proxy`.

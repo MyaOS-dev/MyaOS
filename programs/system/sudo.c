@@ -130,10 +130,7 @@ static int resolve_manifest_exec(const char* cmd, char* out_exec, uint32_t out_s
 
     if (build_manifest_path("/cmd", cmd_key, path, sizeof(path)) != 0 ||
         mya_fs_read(path, buf, sizeof(buf) - 1u, &read_size) != 0) {
-        if (build_manifest_path("/boot/cmd", cmd_key, path, sizeof(path)) != 0 ||
-            mya_fs_read(path, buf, sizeof(buf) - 1u, &read_size) != 0) {
-            return -1;
-        }
+        return -1;
     }
 
     buf[read_size] = 0u;

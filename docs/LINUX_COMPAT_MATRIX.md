@@ -2,7 +2,7 @@
 
 Last updated: 2026-04-10
 
-This matrix describes Linux userspace compatibility through `lxrun` (x86_64 ELF path), not native MyaOS APIs.
+This matrix describes Linux userspace compatibility through `load` (x86_64 ELF path), not native MyaOS APIs.
 
 Status legend:
 - `yes`: implemented and used in practice
@@ -32,5 +32,5 @@ Status legend:
 
 ## Practical Scope Today
 
-- Target: CLI Linux binaries and BusyBox-style tooling via `lxrun`.
+- Target: CLI Linux binaries and BusyBox-style tooling via `load`.
 - Non-target (for now): full desktop Linux graphics stack (`Xorg`, `Wayland`, `mesa` expectations).

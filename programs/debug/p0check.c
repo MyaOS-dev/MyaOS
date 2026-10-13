@@ -39,7 +39,10 @@ int program_main(int argc, char** argv) {
     myaos_proc_info_t procs[PROC_LIST_MAX];
     myaos_meminfo_t mem_before;
     myaos_meminfo_t mem_after;
-    const char* child_argv[2] = {"/bin/pause.elf", "2000"};
+    void* child_storage;
+    const char** child_argv;
+    char* child_path;
+    char* child_ticks;
     uint32_t count = 0u;
     int32_t self_pid = 0;
     int32_t child_pid = -1;
@@ -59,6 +62,39 @@ int program_main(int argc, char** argv) {
         mya_putln("p0check: proc list check failed");
         return 1;
     }
+
+    child_storage = mya_mem_map(4096u, MYAOS_MEM_MAP_WRITABLE);
+    if (!child_storage) {
+        mya_putln("p0check: spawn buffer alloc failed");
+        return 1;
+    }
+    child_argv = (const char**)child_storage;
+    child_path = (char*)child_storage;
+    child_ticks = child_path + 32u;
+    {
+        const char* path_src = "/bin/pause.elf";
+        const char* ticks_src = "2000";
+        uint32_t i = 0u;
+
+        for (;;) {
+            child_path[i] = path_src[i];
+            if (path_src[i] == '\0') {
+                break;
+            }
+            i++;
+        }
+        i = 0u;
+        for (;;) {
+            child_ticks[i] = ticks_src[i];
+            if (ticks_src[i] == '\0') {
+                break;
+            }
+            i++;
+        }
+    }
+    child_argv[0] = child_path;
+    child_argv[1] = child_ticks;
+    child_argv[2] = NULL;
 
     if (mya_proc_spawn("/bin/pause.elf", 2, child_argv, 0u, &child_pid) != 0 || child_pid <= 0) {
         mya_putln("p0check: failed to spawn pause child");

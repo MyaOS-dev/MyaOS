@@ -1,5 +1,6 @@
 #include "rtl8139.h"
 #include "device.h"
+#include "paging.h"
 #include "pci.h"
 #include <stddef.h>
 
@@ -228,11 +229,11 @@ int rtl8139_init_pci(uint8_t bus, uint8_t slot, uint8_t func, uint16_t dev_id) {
         cpu_relax();
     }
 
-    io_out32((uint16_t)(io_base + RTL8139_REG_RBSTART), (uint32_t)(uintptr_t)&g_rx_ring[0]);
+    io_out32((uint16_t)(io_base + RTL8139_REG_RBSTART), (uint32_t)paging_ptr_to_phys(&g_rx_ring[0]));
     for (uint32_t i = 0; i < RTL8139_TX_DESC_COUNT; i++) {
         io_out32(
             (uint16_t)(io_base + RTL8139_REG_TSAD0 + (uint16_t)(i * 4u)),
-            (uint32_t)(uintptr_t)&g_tx_buf[i][0]
+            (uint32_t)paging_ptr_to_phys(&g_tx_buf[i][0])
         );
     }
 
@@ -297,7 +298,7 @@ int rtl8139_send_frame(const void* data, uint16_t len) {
     io_base = g_rtl8139.io_base;
     mem_copy(&g_tx_buf[idx][0], data, len);
 
-    io_out32((uint16_t)(io_base + RTL8139_REG_TSAD0 + (uint16_t)(idx * 4u)), (uint32_t)(uintptr_t)&g_tx_buf[idx][0]);
+    io_out32((uint16_t)(io_base + RTL8139_REG_TSAD0 + (uint16_t)(idx * 4u)), (uint32_t)paging_ptr_to_phys(&g_tx_buf[idx][0]));
     io_out32((uint16_t)(io_base + RTL8139_REG_TSD0 + (uint16_t)(idx * 4u)), len);
 
     for (uint32_t spin = 0; spin < 200000u; spin++) {

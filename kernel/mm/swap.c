@@ -67,7 +67,7 @@ int swap_store(const void* data, uint64_t size, uint32_t* out_slot_id) {
         return -3;
     }
 
-    buf = (uint8_t*)kmalloc((size_t)size);
+    buf = (uint8_t*)kmalloc((size_t)size); //nah, I can't beleave that I made it
     if (!buf) {
         return -4;
     }

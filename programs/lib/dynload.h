@@ -107,6 +107,7 @@ typedef struct {
 } mya_dl_rela_t;
 
 typedef void* (*mya_dl_resolver_t)(const char* symbol_name, void* user_ctx);
+typedef void (*mya_dl_void_fn_t)(void);
 
 typedef struct {
     mya_dl_resolver_t resolve;
@@ -133,10 +134,12 @@ typedef struct {
     uint8_t linked;
 } mya_dl_handle_t;
 
+/* MCC_INLINE mya_dl_align_up */
 static inline uint64_t mya_dl_align_up(uint64_t value, uint64_t align) {
     return (value + align - 1ull) & ~(align - 1ull);
 }
 
+/* MCC_INLINE mya_dl_zero */
 static inline void mya_dl_zero(void* ptr, uint64_t size) {
     uint8_t* p = (uint8_t*)ptr;
     for (uint64_t i = 0; i < size; i++) {
@@ -144,6 +147,7 @@ static inline void mya_dl_zero(void* ptr, uint64_t size) {
     }
 }
 
+/* MCC_INLINE mya_dl_copy */
 static inline void mya_dl_copy(void* dst, const void* src, uint64_t size) {
     uint8_t* out = (uint8_t*)dst;
     const uint8_t* in = (const uint8_t*)src;
@@ -152,6 +156,7 @@ static inline void mya_dl_copy(void* dst, const void* src, uint64_t size) {
     }
 }
 
+/* MCC_INLINE mya_dl_reset */
 static inline void mya_dl_reset(mya_dl_handle_t* h) {
     if (!h) {
         return;
@@ -170,6 +175,7 @@ static inline void mya_dl_reset(mya_dl_handle_t* h) {
     h->linked = 0u;
 }
 
+/* MCC_INLINE mya_dl_close */
 static inline int mya_dl_close(mya_dl_handle_t* h) {
     if (!h) {
         return -1;
@@ -184,18 +190,22 @@ static inline int mya_dl_close(mya_dl_handle_t* h) {
     return 0;
 }
 
+/* MCC_INLINE mya_dl_r_type */
 static inline uint32_t mya_dl_r_type(uint64_t info) {
     return (uint32_t)(info & 0xFFFFFFFFu);
 }
 
+/* MCC_INLINE mya_dl_r_sym */
 static inline uint32_t mya_dl_r_sym(uint64_t info) {
     return (uint32_t)(info >> 32u);
 }
 
+/* MCC_INLINE mya_dl_sym_bind */
 static inline uint8_t mya_dl_sym_bind(uint8_t info) {
     return (uint8_t)(info >> 4u);
 }
 
+/* MCC_INLINE mya_dl_vaddr_to_ptr */
 static inline void* mya_dl_vaddr_to_ptr(const mya_dl_handle_t* h, uint64_t vaddr, uint64_t size) {
     uint64_t off;
 
@@ -221,6 +231,7 @@ static inline void* mya_dl_vaddr_to_ptr(const mya_dl_handle_t* h, uint64_t vaddr
     return h->image + off;
 }
 
+/* MCC_INLINE mya_dl_strtab_has_name */
 static inline int mya_dl_strtab_has_name(const mya_dl_handle_t* h, uint32_t name_off) {
     if (!h || !h->strtab || name_off >= h->strtab_size) {
         return 0;
@@ -233,6 +244,7 @@ static inline int mya_dl_strtab_has_name(const mya_dl_handle_t* h, uint32_t name
     return 0;
 }
 
+/* MCC_INLINE mya_dl_defined_symbol_addr */
 static inline int mya_dl_defined_symbol_addr(const mya_dl_handle_t* h, const mya_dl_sym_t* sym, uint64_t* out_addr) {
     if (!h || !sym || !out_addr) {
         return -1;
@@ -251,6 +263,7 @@ static inline int mya_dl_defined_symbol_addr(const mya_dl_handle_t* h, const mya
     return 0;
 }
 
+/* MCC_INLINE mya_dl_resolve_symbol_value */
 static inline int mya_dl_resolve_symbol_value(
     const mya_dl_handle_t* h,
     const mya_dl_open_opts_t* opts,
@@ -293,6 +306,7 @@ static inline int mya_dl_resolve_symbol_value(
     return -1;
 }
 
+/* MCC_INLINE mya_dl_apply_one_rela */
 static inline int mya_dl_apply_one_rela(
     mya_dl_handle_t* h,
     const mya_dl_open_opts_t* opts,
@@ -365,6 +379,7 @@ static inline int mya_dl_apply_one_rela(
     }
 }
 
+/* MCC_INLINE mya_dl_apply_rela_table */
 static inline int mya_dl_apply_rela_table(
     mya_dl_handle_t* h,
     const mya_dl_open_opts_t* opts,
@@ -399,8 +414,9 @@ static inline int mya_dl_apply_rela_table(
     return 0;
 }
 
+/* MCC_INLINE mya_dl_call_ifunc */
 static inline int mya_dl_call_ifunc(const mya_dl_handle_t* h, uint64_t maybe_addr) {
-    void (*fn)(void);
+    mya_dl_void_fn_t fn;
     uint64_t fn_addr = maybe_addr;
 
     if (!h || maybe_addr == 0u) {
@@ -409,11 +425,12 @@ static inline int mya_dl_call_ifunc(const mya_dl_handle_t* h, uint64_t maybe_add
     if (maybe_addr >= h->min_vaddr && maybe_addr < h->max_vaddr) {
         fn_addr = h->base_addr + maybe_addr;
     }
-    fn = (void (*)(void))(uintptr_t)fn_addr;
+    fn = (mya_dl_void_fn_t)(uintptr_t)fn_addr;
     fn();
     return 0;
 }
 
+/* MCC_INLINE mya_dl_run_initializers */
 static inline int mya_dl_run_initializers(
     const mya_dl_handle_t* h,
     uint64_t init_vaddr,
@@ -449,6 +466,7 @@ static inline int mya_dl_run_initializers(
     return 0;
 }
 
+/* MCC_INLINE mya_dl_collect_section_symbols */
 static inline int mya_dl_collect_section_symbols(
     const mya_dl_handle_t* h,
     const mya_dl_ehdr_t* eh,
@@ -509,6 +527,7 @@ static inline int mya_dl_collect_section_symbols(
     return 0;
 }
 
+/* MCC_INLINE mya_dl_open_ex */
 static inline int mya_dl_open_ex(const char* path, const mya_dl_open_opts_t* opts, mya_dl_handle_t* out) {
     mya_dl_ehdr_t* eh;
     mya_dl_phdr_t* ph;
@@ -734,10 +753,12 @@ static inline int mya_dl_open_ex(const char* path, const mya_dl_open_opts_t* opt
     return 0;
 }
 
+/* MCC_INLINE mya_dl_open */
 static inline int mya_dl_open(const char* path, mya_dl_handle_t* out) {
     return mya_dl_open_ex(path, NULL, out);
 }
 
+/* MCC_INLINE mya_dl_sym */
 static inline void* mya_dl_sym(const mya_dl_handle_t* h, const char* symbol_name) {
     uint64_t addr = 0u;
 
@@ -762,6 +783,7 @@ static inline void* mya_dl_sym(const mya_dl_handle_t* h, const char* symbol_name
     return NULL;
 }
 
+/* MCC_INLINE mya_dl_resolve_from_table */
 static inline void* mya_dl_resolve_from_table(const mya_dl_symbol_t* table, uint32_t count, const char* symbol_name) {
     if (!table || !symbol_name || !symbol_name[0]) {
         return NULL;

@@ -228,10 +228,18 @@ int program_main(int argc, char** argv) {
     uint32_t count = 0;
     uint32_t kept_count = 0;
     uint8_t found = 0u;
+    int rc;
 
     if (argc < 2) {
-        mya_shutdown();
-        mya_halt();
+        rc = mya_shutdown();
+        if (rc != 0) {
+            mya_putln("stop: sync failed, shutdown cancelled");
+            rc = mya_halt();
+            if (rc != 0) {
+                mya_putln("stop: halt cancelled");
+            }
+            return 1;
+        }
         return 0;
     }
 

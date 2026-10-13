@@ -12,7 +12,10 @@ see `docs/SYSCALLS_OFFICIAL.md`.
 - filesystem: list entries, read files, save files, create directory nodes, create file nodes, remove nodes, change/get current path, list attachments, attach new filesystems, chmod/chown ACL metadata
 - processes: spawn, exec, wait, wait-poll, kill, exit, yield, pause, getpid, list processes, scheduler info, per-process limits (set/get)
 - process messaging/notifications: notify, notify-poll, notify-wait (blocking + timeout), message send, message recv, pipe create/read/write/close, named shared-memory segments
-- threads: create user threads inside current process address space, join/join-poll by TID
+- threads: create user threads inside current process address space, join/join-poll by TID, set user FS/GS bases for ABI runtimes such as `winrun`
+- extended memory: fixed-address map requests, page protection changes, and mapping queries for compatibility runtimes
+- random: bounded hardware-backed secure random output; fails closed when the CPU exposes no supported entropy instruction
+- atomic waiting: wait/wake on aligned 1/2/4/8-byte user addresses within one shared address space
 - user memory: map/unmap anonymous user pages (`mmap`-like API), explicit swap out/in, swap stats
 - POSIX-fd (bootstrap): open/close/read/write/lseek/fstat/dup2/poll over regular files
 - Linux compatibility mode (spawn flag `MYAOS_SPAWN_LINUX`): x86_64 Linux syscall translation for ELF64 user binaries (`PT_INTERP` load path + richer `auxv`, file/pipe/dir fd model, `getdents64`, `clone`+TLS base path, `execve/execveat`, `statx`, `prctl(PR_SET_NAME/PR_GET_NAME)`, mmap/brk, pread/pwrite, poll/fcntl, futex, rlimit, basic process/uid APIs)

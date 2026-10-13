@@ -1,6 +1,6 @@
 #include "../lib/myaos.h"
 #include <stdint.h>
-
+/*it is self-explainatary*/
 #define SVC_DB_PATH "/var/run/services.db"
 #define SVC_ENABLE_DB_PATH "/etc/services.enabled"
 #define SVC_TEXT_MAX 4096u

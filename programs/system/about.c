@@ -1,5 +1,5 @@
 #include "../lib/myaos.h"
-
+//why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why, why did I hardcoded it...
 int program_main(int argc, char** argv) {
     const char* mode = (argc > 1 && argv[1]) ? argv[1] : "all";
 
@@ -11,8 +11,8 @@ int program_main(int argc, char** argv) {
 
     if (mya_streq(mode, "all") || mya_streq(mode, "where")) {
         mya_putln("where: boot script /autorun.sh (or /boot/autorun.sh)");
-        mya_putln("where: command manifests in /cmd (or /boot/cmd)");
-        mya_putln("where: programs in /bin (or /boot/bin)");
+        mya_putln("where: command manifests in /cmd");
+        mya_putln("where: programs in /bin");
     }
 
     if (mya_streq(mode, "all") || mya_streq(mode, "debug")) {

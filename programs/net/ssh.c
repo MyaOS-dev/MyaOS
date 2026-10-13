@@ -38,7 +38,7 @@ void* memset(void* dst, int value, size_t n) {
 }
 
 /*
- * Minimal interactive SSHv2 client for MyaOS.
+ * Minimal interactive SSHv2 client.
  * Supported profile:
  * - KEX: curve25519-sha256 / curve25519-sha256@libssh.org
  * - Cipher: aes128-ctr
@@ -48,8 +48,7 @@ void* memset(void* dst, int value, size_t n) {
  * Notes:
  * - Host-key signature verification is not implemented yet; this client
  *   refuses to continue unless --insecure-hostkey is explicitly set.
- * - Random source is pseudo-random (timer/pid mixed), suitable for bootstrapping,
- *   not for production-grade cryptographic assurance.
+ * - Random source is pseudo-random (timer/pid mixed).
  */
 
 #define SSH_PORT_DEFAULT 22u

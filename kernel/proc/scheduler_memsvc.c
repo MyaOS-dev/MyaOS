@@ -121,7 +121,13 @@ void scheduler_stdout_redirect_mark_truncated(void) {
     proc->stdout_truncated = 1;
 }
 
-int scheduler_mem_map_current(uint64_t size, uint8_t writable, uint64_t* out_addr) {
+static int scheduler_mem_map_impl(
+    uint64_t size,
+    uint64_t requested_addr,
+    uint32_t map_flags,
+    uint32_t protection,
+    uint64_t* out_addr
+) {
     sched_proc_t* proc = current_proc();
     uint64_t map_window_start;
     uint64_t map_window_end;
@@ -131,6 +137,8 @@ int scheduler_mem_map_current(uint64_t size, uint8_t writable, uint64_t* out_add
     uint64_t prev_cr3;
     int free_entry = -1;
     int found = 0;
+    uint8_t writable;
+    uint8_t executable;
 
     if (!proc || !proc->user_mode || !out_addr || proc->user_region_base == 0u ||
         proc->user_region_end <= proc->user_region_base) {
@@ -139,6 +147,13 @@ int scheduler_mem_map_current(uint64_t size, uint8_t writable, uint64_t* out_add
     if (size == 0u) {
         return -1;
     }
+    if ((map_flags & ~MYAOS_MEM_MAP_EX_FIXED) != 0u ||
+        (protection & ~(MYAOS_MEM_PROT_READ | MYAOS_MEM_PROT_WRITE | MYAOS_MEM_PROT_EXEC)) != 0u ||
+        (protection & MYAOS_MEM_PROT_READ) == 0u) {
+        return -1;
+    }
+    writable = (protection & MYAOS_MEM_PROT_WRITE) ? 1u : 0u;
+    executable = (protection & MYAOS_MEM_PROT_EXEC) ? 1u : 0u;
 
     alloc_size = align_up(size, PAGE_SIZE);
     if (alloc_size == 0u || alloc_size < size) {
@@ -181,8 +196,14 @@ int scheduler_mem_map_current(uint64_t size, uint8_t writable, uint64_t* out_add
         return -1;
     }
 
-    candidate = proc->user_mmap_next;
+    candidate = requested_addr ? requested_addr : proc->user_mmap_next;
+    if ((map_flags & MYAOS_MEM_MAP_EX_FIXED) != 0u && (candidate & (PAGE_SIZE - 1u)) != 0u) {
+        return -1;
+    }
     if (candidate < map_window_start || candidate >= map_window_end) {
+        if ((map_flags & MYAOS_MEM_MAP_EX_FIXED) != 0u) {
+            return -1;
+        }
         candidate = map_window_start;
     }
     candidate = align_up(candidate, PAGE_SIZE);
@@ -217,6 +238,9 @@ int scheduler_mem_map_current(uint64_t size, uint8_t writable, uint64_t* out_add
             found = 1;
             break;
         }
+        if ((map_flags & MYAOS_MEM_MAP_EX_FIXED) != 0u) {
+            break;
+        }
         if (next_candidate <= candidate) {
             break;
         }
@@ -231,7 +255,7 @@ int scheduler_mem_map_current(uint64_t size, uint8_t writable, uint64_t* out_add
     if (paging_switch_to(proc->page_table_cr3) != 0) {
         return -1;
     }
-    if (paging_alloc_user_range(candidate, alloc_size, writable ? 1u : 0u) != 0) {
+    if (paging_alloc_user_range_prot(candidate, alloc_size, writable, executable) != 0) {
         (void)paging_switch_to(prev_cr3);
         return -1;
     }
@@ -270,6 +294,121 @@ int scheduler_mem_map_current(uint64_t size, uint8_t writable, uint64_t* out_add
         }
     }
     *out_addr = candidate;
+    return 0;
+}
+
+int scheduler_mem_map_current(uint64_t size, uint8_t writable, uint64_t* out_addr) {
+    uint32_t protection = MYAOS_MEM_PROT_READ | MYAOS_MEM_PROT_EXEC;
+    if (writable) {
+        protection |= MYAOS_MEM_PROT_WRITE;
+    }
+    return scheduler_mem_map_impl(size, 0u, 0u, protection, out_addr);
+}
+
+int scheduler_mem_map_ex_current(const myaos_mem_map_ex_t* request, uint64_t* out_addr) {
+    if (!request || request->size < sizeof(*request) || request->version != MYAOS_MEM_STRUCT_VERSION ||
+        request->reserved0 != 0u || request->reserved1 != 0u) {
+        return -1;
+    }
+    return scheduler_mem_map_impl(
+        request->length,
+        request->address,
+        request->flags,
+        request->protection,
+        out_addr
+    );
+}
+
+int scheduler_mem_protect_current(uint64_t addr, uint64_t size, uint32_t protection, uint32_t* out_old) {
+    sched_proc_t* proc = current_proc();
+    uint64_t end;
+    uint64_t prev_cr3;
+    uint8_t old_writable = 0u;
+    uint8_t old_executable = 0u;
+    int map_idx = -1;
+
+    if (!proc || !proc->user_mode || addr == 0u || size == 0u || addr + size < addr ||
+        (protection & ~(MYAOS_MEM_PROT_READ | MYAOS_MEM_PROT_WRITE | MYAOS_MEM_PROT_EXEC)) != 0u ||
+        (protection & MYAOS_MEM_PROT_READ) == 0u) {
+        return -1;
+    }
+    end = addr + size;
+    for (uint32_t i = 0u; i < SCHED_MAX_USER_MAPS; i++) {
+        uint64_t map_end;
+        if (!proc->user_maps[i].used || user_map_is_swapped(&proc->user_maps[i])) continue;
+        map_end = proc->user_maps[i].base + proc->user_maps[i].size;
+        if (addr >= proc->user_maps[i].base && end <= map_end && map_end >= proc->user_maps[i].base) {
+            map_idx = (int)i;
+            break;
+        }
+    }
+    if (map_idx < 0) return -1;
+
+    prev_cr3 = paging_current_cr3();
+    if (paging_switch_to(proc->page_table_cr3) != 0) return -1;
+    if (paging_user_page_info(addr, NULL, &old_writable, &old_executable) != 1 ||
+        paging_protect_user_range(
+            addr,
+            size,
+            (protection & MYAOS_MEM_PROT_WRITE) ? 1u : 0u,
+            (protection & MYAOS_MEM_PROT_EXEC) ? 1u : 0u
+        ) != 0) {
+        (void)paging_switch_to(prev_cr3);
+        return -1;
+    }
+    (void)paging_switch_to(prev_cr3);
+
+    if (out_old) {
+        *out_old = MYAOS_MEM_PROT_READ |
+            (old_writable ? MYAOS_MEM_PROT_WRITE : 0u) |
+            (old_executable ? MYAOS_MEM_PROT_EXEC : 0u);
+    }
+    if (addr == proc->user_maps[map_idx].base && size >= proc->user_maps[map_idx].size) {
+        proc->user_maps[map_idx].writable = (protection & MYAOS_MEM_PROT_WRITE) ? 1u : 0u;
+    }
+    return 0;
+}
+
+int scheduler_mem_query_current(uint64_t addr, myaos_mem_query_t* out) {
+    sched_proc_t* proc = current_proc();
+    uint64_t prev_cr3;
+
+    if (!proc || !proc->user_mode || !out || out->size < sizeof(*out) ||
+        out->version != MYAOS_MEM_STRUCT_VERSION || out->reserved0 != 0u || out->reserved1 != 0u) return -1;
+    mem_zero(out, sizeof(*out));
+    out->size = sizeof(*out);
+    out->version = MYAOS_MEM_STRUCT_VERSION;
+    for (uint32_t i = 0u; i < SCHED_MAX_USER_MAPS; i++) {
+        uint64_t map_end;
+        uint8_t writable = 0u;
+        uint8_t executable = 0u;
+        if (!proc->user_maps[i].used) continue;
+        map_end = proc->user_maps[i].base + proc->user_maps[i].size;
+        if (map_end < proc->user_maps[i].base || addr < proc->user_maps[i].base || addr >= map_end) continue;
+        out->base = proc->user_maps[i].base;
+        out->length = proc->user_maps[i].size;
+        if (user_map_is_swapped(&proc->user_maps[i])) {
+            out->state = MYAOS_MEM_STATE_SWAPPED;
+            out->protection = MYAOS_MEM_PROT_READ |
+                (proc->user_maps[i].writable ? MYAOS_MEM_PROT_WRITE : 0u);
+            return 0;
+        }
+        prev_cr3 = paging_current_cr3();
+        if (paging_switch_to(proc->page_table_cr3) != 0) return -1;
+        if (paging_user_page_info(addr, NULL, &writable, &executable) != 1) {
+            (void)paging_switch_to(prev_cr3);
+            return -1;
+        }
+        (void)paging_switch_to(prev_cr3);
+        out->state = MYAOS_MEM_STATE_COMMITTED;
+        out->protection = MYAOS_MEM_PROT_READ |
+            (writable ? MYAOS_MEM_PROT_WRITE : 0u) |
+            (executable ? MYAOS_MEM_PROT_EXEC : 0u);
+        return 0;
+    }
+    out->base = addr & ~(PAGE_SIZE - 1u);
+    out->length = PAGE_SIZE;
+    out->state = MYAOS_MEM_STATE_FREE;
     return 0;
 }
 
@@ -512,6 +651,25 @@ int scheduler_current_is_user_mode(void) {
     return (proc && proc->user_mode) ? 1 : 0;
 }
 
+uint32_t scheduler_current_tty(void) {
+    sched_proc_t* proc = current_proc();
+    return proc ? (uint32_t)proc->tty_index : 0xFFFFFFFFu;
+}
+
+int scheduler_set_tty_pid(int32_t pid, uint32_t tty_index) {
+    sched_proc_t* proc;
+
+    if (tty_index > 255u) {
+        return -1;
+    }
+    proc = find_proc_by_pid(pid);
+    if (!proc) {
+        return -1;
+    }
+    proc->tty_index = (uint8_t)tty_index;
+    return 0;
+}
+
 int scheduler_current_user_region(uint64_t* out_base, uint64_t* out_end) {
     sched_proc_t* proc = current_proc();
 
@@ -654,5 +812,29 @@ int scheduler_linux_fs_base_get(uint64_t* out_fs_base) {
         return -1;
     }
     *out_fs_base = proc->user_fs_base;
+    return 0;
+}
+
+int scheduler_user_gs_base_set(uint64_t gs_base) {
+    sched_proc_t* proc = current_proc();
+
+    if (!proc || !proc->user_mode || (gs_base != 0u &&
+        (gs_base < proc->user_region_base || gs_base >= proc->user_region_end))) {
+        return -1;
+    }
+    proc->user_gs_base = gs_base;
+    load_proc_fs_base(proc);
+    return 0;
+}
+
+int scheduler_user_fs_base_set(uint64_t fs_base) {
+    sched_proc_t* proc = current_proc();
+
+    if (!proc || !proc->user_mode || (fs_base != 0u &&
+        (fs_base < proc->user_region_base || fs_base >= proc->user_region_end))) {
+        return -1;
+    }
+    proc->user_fs_base = fs_base;
+    load_proc_fs_base(proc);
     return 0;
 }

@@ -19,7 +19,7 @@ static int mount_runtime_persistence_uncertain(const myaos_mount_info_t* mount) 
            str_eq(mount->fs_name, "ext2") ||
            str_eq(mount->fs_name, "ext3") ||
            str_eq(mount->fs_name, "ext4") ||
-           str_eq(mount->fs_name, "ntfs");
+           str_eq(mount->fs_name, "ntfs"); /*did I really beleave I made normal NTFS RW driver?*/
 }
 
 int program_main(int argc, char** argv) {
