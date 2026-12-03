@@ -1,5 +1,5 @@
 #include "../lib/myaos.h"
-
+/*maybe, just MAYBE I will make NORMAL realization?*/
 int program_main(int argc, char** argv) {
     uint32_t uid;
 

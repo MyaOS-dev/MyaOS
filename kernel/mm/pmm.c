@@ -7,6 +7,8 @@
 #define PMM_MAX_TRACKED_PAGES 1048576u
 #define PMM_MAX_PHYS_ADDR (4ULL * 1024ULL * 1024ULL * 1024ULL)
 #define PMM_MAX_PAGE_FRAMES (PMM_MAX_PHYS_ADDR / PAGE_SIZE)
+#define PMM_PAGE_FLAG_MANAGED 0x01u
+#define PMM_PAGE_FLAG_ALLOC_MARK 0x02u
 
 typedef struct {
     uint32_t type;
@@ -19,6 +21,7 @@ typedef struct {
 
 static uint64_t g_free_pages[PMM_MAX_TRACKED_PAGES];
 static int32_t g_free_page_pos[PMM_MAX_PAGE_FRAMES];
+static uint8_t g_page_flags[PMM_MAX_PAGE_FRAMES];
 static uint64_t g_free_top;
 static uint64_t g_allocated_pages;
 static uint64_t g_managed_pages;
@@ -111,6 +114,7 @@ void pmm_init(const boot_info_t* boot, uint64_t kernel_start, uint64_t kernel_en
     g_managed_pages = 0;
     for (uint64_t i = 0; i < PMM_MAX_PAGE_FRAMES; i++) {
         g_free_page_pos[i] = -1;
+        g_page_flags[i] = 0u;
     }
 
     if (!boot || boot->mmap == 0 || boot->desc_size == 0) {
@@ -155,14 +159,17 @@ void pmm_init(const boot_info_t* boot, uint64_t kernel_start, uint64_t kernel_en
                     break;
                 }
 
-                g_free_pages[g_free_top++] = page_addr;
                 {
                     uint64_t pfn = page_frame_index(page_addr);
-                    if (pfn < PMM_MAX_PAGE_FRAMES) {
-                        g_free_page_pos[pfn] = (int32_t)(g_free_top - 1u);
+                    if (pfn < PMM_MAX_PAGE_FRAMES &&
+                        (g_page_flags[pfn] & PMM_PAGE_FLAG_MANAGED) == 0u) {
+                        g_page_flags[pfn] |= PMM_PAGE_FLAG_MANAGED;
+                        g_free_pages[g_free_top] = page_addr;
+                        g_free_page_pos[pfn] = (int32_t)g_free_top;
+                        g_free_top++;
+                        g_managed_pages++;
                     }
                 }
-                g_managed_pages++;
             }
         }
 
@@ -184,8 +191,6 @@ uint64_t pmm_alloc_page(void) {
 }
 
 uint64_t pmm_alloc_pages(uint64_t count) {
-    uint64_t start_pfn = 0;
-
     if (count == 0) {
         return 0;
     }
@@ -196,12 +201,12 @@ uint64_t pmm_alloc_pages(uint64_t count) {
         return 0;
     }
 
-    for (uint64_t pfn = start_pfn; pfn + count <= PMM_MAX_PAGE_FRAMES; pfn++) {
+    for (uint64_t pfn = 0; pfn + count <= PMM_MAX_PAGE_FRAMES; pfn++) {
         uint8_t found = 1u;
 
         for (uint64_t page = 0; page < count; page++) {
             if (g_free_page_pos[pfn + page] < 0) {
-                found = 0;
+                found = 0u;
                 break;
             }
         }
@@ -212,10 +217,31 @@ uint64_t pmm_alloc_pages(uint64_t count) {
 
         for (uint64_t page = 0; page < count; page++) {
             uint64_t run_pfn = pfn + page;
-            int32_t index = g_free_page_pos[run_pfn];
-            if (index >= 0) {
-                remove_free_page_at((uint64_t)index);
+            g_page_flags[run_pfn] |= PMM_PAGE_FLAG_ALLOC_MARK;
+            g_free_page_pos[run_pfn] = -1;
+        }
+
+        {
+            uint64_t write = 0;
+            for (uint64_t read = 0; read < g_free_top; read++) {
+                uint64_t page_addr = g_free_pages[read];
+                uint64_t page_pfn = page_frame_index(page_addr);
+
+                if (page_pfn < PMM_MAX_PAGE_FRAMES &&
+                    (g_page_flags[page_pfn] & PMM_PAGE_FLAG_ALLOC_MARK) != 0u) {
+                    g_page_flags[page_pfn] &= (uint8_t)~PMM_PAGE_FLAG_ALLOC_MARK;
+                    continue;
+                }
+
+                if (write != read) {
+                    g_free_pages[write] = page_addr;
+                }
+                if (page_pfn < PMM_MAX_PAGE_FRAMES) {
+                    g_free_page_pos[page_pfn] = (int32_t)write;
+                }
+                write++;
             }
+            g_free_top = write;
         }
 
         g_allocated_pages += count;
@@ -234,6 +260,9 @@ void pmm_free_page(uint64_t page_addr) {
     }
     pfn = page_frame_index(aligned);
     if (pfn >= PMM_MAX_PAGE_FRAMES) {
+        return;
+    }
+    if ((g_page_flags[pfn] & PMM_PAGE_FLAG_MANAGED) == 0u) {
         return;
     }
     if (g_free_page_pos[pfn] >= 0) {

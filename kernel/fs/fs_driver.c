@@ -7,11 +7,13 @@
 #include "vfs_extfs.h"
 #include "vfs_fat32.h"
 #include "vfs_myafs.h"
+#include "vfs_ntfs.h"
 #include "vfs_ramfs.h"
 #include <myaos/syscall.h>
 
 #define FS_DRIVER_FAT_MOUNTS VFS_MAX_MOUNTS
 #define FS_DRIVER_EXT_MOUNTS VFS_MAX_MOUNTS
+#define FS_DRIVER_NTFS_MOUNTS VFS_MAX_MOUNTS
 #define FS_DRIVER_RAMFS_MOUNTS 4u
 #define FS_DRIVER_MYAFS_MOUNTS 4u
 
@@ -19,6 +21,8 @@ static vfs_fat32_t g_fat_mounts[FS_DRIVER_FAT_MOUNTS];
 static uint8_t g_fat_mount_used[FS_DRIVER_FAT_MOUNTS];
 static vfs_extfs_t g_ext_mounts[FS_DRIVER_EXT_MOUNTS];
 static uint8_t g_ext_mount_used[FS_DRIVER_EXT_MOUNTS];
+static vfs_ntfs_t g_ntfs_mounts[FS_DRIVER_NTFS_MOUNTS];
+static uint8_t g_ntfs_mount_used[FS_DRIVER_NTFS_MOUNTS];
 static vfs_ramfs_t g_ramfs_mounts[FS_DRIVER_RAMFS_MOUNTS];
 static uint8_t g_ramfs_mount_used[FS_DRIVER_RAMFS_MOUNTS];
 static vfs_myafs_t g_myafs_mounts[FS_DRIVER_MYAFS_MOUNTS];
@@ -117,6 +121,16 @@ static int parse_disk_source(const char* source, uint32_t* out_disk_id) {
     return parse_u32(source + 4, out_disk_id);
 }
 
+static int parse_label_source(const char* source, const char** out_label) {
+    const char* prefix = "label:";
+
+    if (!source || !out_label || !str_starts_with_ci(source, prefix) || !source[6]) {
+        return -1;
+    }
+    *out_label = source + 6;
+    return 0;
+}
+
 static int probe_fat32_disk(const blockio_disk_t* disk) {
     fat32_fs_t fs;
 
@@ -176,6 +190,22 @@ static int alloc_ext_mount_slot(void) {
 static void release_ext_mount_slot(int slot) {
     if (slot >= 0 && (uint32_t)slot < FS_DRIVER_EXT_MOUNTS) {
         g_ext_mount_used[slot] = 0;
+    }
+}
+
+static int alloc_ntfs_mount_slot(void) {
+    for (uint32_t i = 0; i < FS_DRIVER_NTFS_MOUNTS; i++) {
+        if (!g_ntfs_mount_used[i]) {
+            g_ntfs_mount_used[i] = 1;
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static void release_ntfs_mount_slot(int slot) {
+    if (slot >= 0 && (uint32_t)slot < FS_DRIVER_NTFS_MOUNTS) {
+        g_ntfs_mount_used[slot] = 0;
     }
 }
 
@@ -314,6 +344,7 @@ static int mount_myafs(const char* mount_path) {
 static int mount_myafs_disk(uint32_t disk_id, const char* mount_path) {
     const blockio_disk_t* disk = blockio_get_disk(disk_id);
     int slot;
+    uint8_t read_only;
 
     if (!disk) {
         return -1;
@@ -329,8 +360,72 @@ static int mount_myafs_disk(uint32_t disk_id, const char* mount_path) {
         return -1;
     }
 
-    if (vfs_mount(mount_path, "myafs", disk->name, disk_id, (uint8_t)disk->read_only, &g_myafs_mounts[slot], vfs_myafs_ops()) != 0) {
+    read_only = (uint8_t)(disk->read_only ||
+        (disk->backend_kind != BLOCKIO_BACKEND_MEMORY && blockio_writeback_available(disk) == 0));
+    if (vfs_mount(mount_path, "myafs", disk->name, disk_id, read_only, &g_myafs_mounts[slot], vfs_myafs_ops()) != 0) {
         release_myafs_mount_slot(slot);
+        return -1;
+    }
+
+    return 0;
+}
+
+static int find_myafs_label_disk(const char* label, uint32_t* out_disk_id) {
+    uint32_t fallback = MYAOS_INVALID_DISK_ID;
+    uint32_t count;
+
+    if (!label || !label[0] || !out_disk_id) {
+        return -1;
+    }
+
+    count = blockio_disk_count();
+    for (uint32_t i = 0; i < count; i++) {
+        const blockio_disk_t* disk = blockio_get_disk(i);
+        char disk_label[MYAOS_NAME_MAX];
+
+        if (!disk || !probe_myafs_disk(disk) || vfs_myafs_disk_label(disk, disk_label, sizeof(disk_label)) != 0) {
+            continue;
+        }
+        if (!str_eq_ci(disk_label, label)) {
+            continue;
+        }
+
+        if (!disk->read_only && blockio_writeback_available(disk)) {
+            *out_disk_id = i;
+            return 0;
+        }
+        if (fallback == MYAOS_INVALID_DISK_ID) {
+            fallback = i;
+        }
+    }
+
+    if (fallback != MYAOS_INVALID_DISK_ID) {
+        *out_disk_id = fallback;
+        return 0;
+    }
+    return -1;
+}
+
+static int mount_ntfs_disk(uint32_t disk_id, const char* mount_path) {
+    const blockio_disk_t* disk = blockio_get_disk(disk_id);
+    int slot;
+
+    if (!disk) {
+        return -1;
+    }
+
+    slot = alloc_ntfs_mount_slot();
+    if (slot < 0) {
+        return -1;
+    }
+
+    if (vfs_ntfs_mount_disk(&g_ntfs_mounts[slot], disk) != 0) {
+        release_ntfs_mount_slot(slot);
+        return -1;
+    }
+
+    if (vfs_mount(mount_path, "ntfs", disk->name, disk_id, (uint8_t)disk->read_only, &g_ntfs_mounts[slot], vfs_ntfs_ops()) != 0) {
+        release_ntfs_mount_slot(slot);
         return -1;
     }
 
@@ -343,6 +438,9 @@ void fs_driver_init(void) {
     }
     for (uint32_t i = 0; i < FS_DRIVER_EXT_MOUNTS; i++) {
         g_ext_mount_used[i] = 0;
+    }
+    for (uint32_t i = 0; i < FS_DRIVER_NTFS_MOUNTS; i++) {
+        g_ntfs_mount_used[i] = 0;
     }
     for (uint32_t i = 0; i < FS_DRIVER_RAMFS_MOUNTS; i++) {
         g_ramfs_mount_used[i] = 0;
@@ -379,6 +477,7 @@ int fs_driver_mount_source(const char* source, const char* mount_path, const cha
     uint32_t disk_id = 0;
     const blockio_disk_t* disk;
     char ext_name[MYAOS_NAME_MAX];
+    const char* label = NULL;
 
     if (!source || !mount_path) {
         return -1;
@@ -395,6 +494,16 @@ int fs_driver_mount_source(const char* source, const char* mount_path, const cha
             return -1;
         }
         return mount_myafs(mount_path);
+    }
+
+    if (parse_label_source(source, &label) == 0) {
+        if (fs_name && fs_name[0] && !str_eq_ci(fs_name, "myafs") && !str_eq_ci(fs_name, "auto")) {
+            return -1;
+        }
+        if (find_myafs_label_disk(label, &disk_id) != 0) {
+            return -1;
+        }
+        return mount_myafs_disk(disk_id, mount_path);
     }
 
     if (parse_disk_source(source, &disk_id) != 0) {
@@ -416,7 +525,7 @@ int fs_driver_mount_source(const char* source, const char* mount_path, const cha
             return mount_ext_disk(disk_id, mount_path);
         }
         if (probe_ntfs_disk(disk)) {
-            return -2;
+            return mount_ntfs_disk(disk_id, mount_path);
         }
         return -1;
     }
@@ -432,7 +541,7 @@ int fs_driver_mount_source(const char* source, const char* mount_path, const cha
         return str_eq_ci(fs_name, ext_name) ? mount_ext_disk(disk_id, mount_path) : -1;
     }
     if (str_eq_ci(fs_name, "ntfs") && probe_ntfs_disk(disk)) {
-        return -2;
+        return mount_ntfs_disk(disk_id, mount_path);
     }
 
     return -1;

@@ -1,3 +1,13 @@
 *.log
-build/*
-build
+build/
+.tmp-debug/
+build-debug/
+.ovmf/
+/programs/assets/*
+/programs/scripts/*.sh
+!/programs/scripts/test_baseline.sh
+!/programs/scripts/test_regression.sh
+!/programs/scripts/test_runtime.sh
+!/programs/scripts/test_smoke.sh
+!/programs/scripts/test_stress.sh
+!/programs/scripts/test_winrun.sh

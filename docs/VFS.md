@@ -12,6 +12,7 @@ The VFS layer normalizes paths, resolves mount points, and forwards operations t
 - `/prc` and `/proc` -> virtual process view
 - `/cfg` and `/sys` -> virtual system configuration view
 - additional disks can be mounted at arbitrary mount points with `attach diskN /path`
+  or by MyaFS label with `attach label:NAME /path myafs`
 
 ## Filesystem Detection
 
@@ -22,6 +23,7 @@ Disk probing currently identifies:
 - `ext3`
 - `ext4`
 - `ntfs`
+- MyaFS v2 superblocks
 
 Mounted VFS backends:
 
@@ -29,10 +31,9 @@ Mounted VFS backends:
 - `ext2`
 - `ext3`
 - `ext4`
+- `ntfs`
 - `ramfs`
-- `myafs`
-
-`ntfs` remains detection-only.
+- MyaFS
 
 `ext*` write behavior is gated by internal safety level:
 
@@ -45,6 +46,7 @@ Mounted VFS backends:
 - directory listing
 - file read
 - file save
+- range file size/read/write/truncate (`file_size`, `read_at`, `write_at`, `truncate`)
 - create directory nodes
 - create file nodes
 - `remove`
@@ -54,8 +56,14 @@ Mounted VFS backends:
 - global sync
 - attachment enumeration
 
-## Shell Impact
+## Runtime Writeback Note
 
-The shell no longer talks to FAT32 or RAMFS directly.
+Firmware-loaded block images are copied into RAM before the kernel takes over. After `ExitBootServices`, filesystem writes can still update that runtime image, but flushing changes back through UEFI Block I/O is not guaranteed.
 
-It uses VFS paths and command manifests in `/cmd` with `/boot/cmd` fallback. Command binaries are loaded from `/bin` with `/boot/bin` fallback.
+Current consequence:
+
+- `fat32`, `ext*`, `ntfs`, and disk-backed MyaFS writes work during the active session
+- persistence back to the original firmware-backed disk image is not guaranteed yet
+- persistent writeback works for block backends that expose runtime writes, such as the AHCI extra-drive path used by the native `/out` artifact workspace
+- `ramfs` is unaffected (intentionally volatile)
+- in-memory MyaFS mounts are unaffected, and MyaFS v2.1 extent-backed files use range I/O for large persistent artifacts

@@ -1,8 +1,10 @@
 #include "boot.h"
 #include "console.h"
 #include "gdt.h"
+#include "apic.h"
 #include "init.h"
 #include "interrupts.h"
+#include "log.h"
 #include "module.h"
 #include "shell.h"
 #include "syscall.h"
@@ -28,56 +30,32 @@
 #include <stdint.h>
 
 #define KERNEL_TIMER_HZ 250u
+#define KERNEL_BOOT_MENU_TIMEOUT_TICKS (KERNEL_TIMER_HZ * 1u)
+#define KERNEL_BOOT_MENU_FALLBACK_SPINS 700000ull
 
 extern char _kernel_start;
 extern char _kernel_end;
 
 static vfs_fat32_t g_boot_fs;
 static vfs_ramfs_t g_ram_fs;
+static vfs_ramfs_t g_tmp_fs;
+static vfs_ramfs_t g_run_fs;
 static vfs_myafs_t g_mya_fs;
 static vfs_sysview_t g_dvc_view;
 static vfs_sysview_t g_prc_view;
 static vfs_sysview_t g_cfg_view;
 
-static inline void dbg_putc(char c) {
-    __asm__ __volatile__("outb %0, $0xe9" : : "a"(c));
-}
+static int build_child_path(const char* dir, const char* name, char* out, size_t out_size) {
+    size_t pos = 0u;
 
-static size_t str_len(const char* s) {
-    size_t n = 0;
-    while (s && s[n]) {
-        n++;
-    }
-    return n;
-}
-
-static int str_ends_with(const char* text, const char* suffix) {
-    size_t text_len = str_len(text);
-    size_t suffix_len = str_len(suffix);
-
-    if (suffix_len > text_len) {
-        return 0;
-    }
-    for (size_t i = 0; i < suffix_len; i++) {
-        if (text[text_len - suffix_len + i] != suffix[i]) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
-static int build_path(const char* base, const char* name, char* out, size_t out_size) {
-    size_t pos = 0;
-
-    if (!base || !name || !out || out_size == 0u) {
+    if (!dir || !name || !out || out_size == 0u) {
         return -1;
     }
-
-    while (base[pos] && pos + 1u < out_size) {
-        out[pos] = base[pos];
+    while (dir[pos] && pos + 1u < out_size) {
+        out[pos] = dir[pos];
         pos++;
     }
-    if (base[pos] != '\0') {
+    if (dir[pos] != '\0') {
         return -1;
     }
     if (pos == 0u || out[pos - 1u] != '/') {
@@ -86,68 +64,95 @@ static int build_path(const char* base, const char* name, char* out, size_t out_
         }
         out[pos++] = '/';
     }
-    for (size_t i = 0; name[i]; i++) {
-        if (pos + 1u >= out_size) {
-            return -1;
-        }
+    for (size_t i = 0u; name[i] && pos + 1u < out_size; i++) {
         out[pos++] = name[i];
     }
     out[pos] = '\0';
     return 0;
 }
 
-static void bootstrap_sync_command_manifests(void) {
-    myaos_dirent_t entries[96];
-    size_t count = 0;
+static void kernel_fixup_bin_permissions(void) {
+    myaos_dirent_t entries[256];
+    size_t count = 0u;
 
-    (void)vfs_mkdir("/", "/cmd");
-    if (vfs_list("/", "/boot/cmd", entries, 96, &count) != 0) {
+    if (vfs_list("/", "/bin", entries, 256u, &count) != 0) {
         return;
     }
+    for (size_t i = 0u; i < count; i++) {
+        char path[MYAOS_PATH_MAX];
+        if (entries[i].type != MYAOS_NODE_FILE) {
+            continue;
+        }
+        if (build_child_path("/bin", entries[i].name, path, sizeof(path)) != 0) {
+            continue;
+        }
+        (void)vfs_chmod("/", path, (uint16_t)0755u);
+    }
+}
 
-    for (size_t i = 0; i < count; i++) {
-        char src[MYAOS_PATH_MAX];
-        char dst[MYAOS_PATH_MAX];
-        uint8_t stack_buf[512];
-        uint8_t* file_buf = stack_buf;
-        uint32_t read_size = 0;
-        uint32_t read_cap = (uint32_t)sizeof(stack_buf);
-        int need_free = 0;
+static int kernel_str_eq(const char* a, const char* b) {
+    size_t i = 0u;
+    if (!a || !b) {
+        return 0;
+    }
+    while (a[i] && b[i]) {
+        if (a[i] != b[i]) {
+            return 0;
+        }
+        i++;
+    }
+    return a[i] == '\0' && b[i] == '\0';
+}
 
-        if (entries[i].type != MYAOS_NODE_FILE || !str_ends_with(entries[i].name, ".cmd")) {
-            continue;
-        }
-        if (entries[i].size > read_cap) {
-            file_buf = (uint8_t*)kmalloc(entries[i].size);
-            if (!file_buf) {
-                continue;
-            }
-            read_cap = entries[i].size;
-            need_free = 1;
-        }
-        if (build_path("/boot/cmd", entries[i].name, src, sizeof(src)) != 0 ||
-            build_path("/cmd", entries[i].name, dst, sizeof(dst)) != 0) {
-            if (need_free) {
-                kfree(file_buf);
-            }
-            continue;
-        }
-        if (vfs_read_file("/", src, file_buf, read_cap, &read_size) != 0) {
-            if (need_free) {
-                kfree(file_buf);
-            }
-            continue;
-        }
-        (void)vfs_write_file("/", dst, file_buf, read_size);
-        if (need_free) {
-            kfree(file_buf);
+static int kernel_myafs_root_score(const blockio_disk_t* disk) {
+    char label[32];
+    int score = 0;
+    int is_myafs;
+
+    if (!disk) {
+        return -1;
+    }
+    is_myafs = vfs_myafs_probe_disk(disk);
+    if (!is_myafs) {
+        return -1;
+    }
+    if (vfs_myafs_disk_label(disk, label, sizeof(label)) == 0) {
+        if (kernel_str_eq(label, "MyaRoot")) {
+            score += 1000;
+        } else if (kernel_str_eq(label, "native-out")) {
+            score -= 1000;
         }
     }
+    if (!disk->read_only && blockio_writeback_available(disk)) {
+        score += 100;
+    }
+    if (disk->is_boot) {
+        score += 10;
+    }
+    if (!disk->read_only) {
+        score += 1;
+    }
+    return score;
+}
+
+static const blockio_disk_t* kernel_select_root_myafs(uint32_t disk_count) {
+    const blockio_disk_t* best = NULL;
+    int best_score = -1;
+
+    for (uint32_t i = 0; i < disk_count; i++) {
+        const blockio_disk_t* disk = blockio_get_disk(i);
+        int score = kernel_myafs_root_score(disk);
+        if (score > best_score) {
+            best = disk;
+            best_score = score;
+        }
+    }
+    return best;
 }
 
 static void kernel_mount_filesystems(boot_info_t* boot) {
     const blockio_disk_t* boot_disk = blockio_get_disk(0);
-    const blockio_disk_t* root_disk = NULL;
+    const blockio_disk_t* root_disk;
     const char* root_source = "myafs";
     uint32_t root_disk_id = MYAOS_INVALID_DISK_ID;
     uint8_t root_read_only = 0u;
@@ -156,22 +161,7 @@ static void kernel_mount_filesystems(boot_info_t* boot) {
     vfs_init();
     fs_driver_init();
 
-    for (uint32_t i = 0; i < disk_count; i++) {
-        const blockio_disk_t* disk = blockio_get_disk(i);
-        if (disk && disk->is_boot && vfs_myafs_probe_disk(disk)) {
-            root_disk = disk;
-            break;
-        }
-    }
-    if (!root_disk) {
-        for (uint32_t i = 0; i < disk_count; i++) {
-            const blockio_disk_t* disk = blockio_get_disk(i);
-            if (disk && vfs_myafs_probe_disk(disk)) {
-                root_disk = disk;
-                break;
-            }
-        }
-    }
+    root_disk = kernel_select_root_myafs(disk_count);
 
     if (root_disk && vfs_myafs_mount_disk(&g_mya_fs, root_disk) == 0 &&
         vfs_mount("/", "myafs", root_disk->name, root_disk->disk_id, (uint8_t)root_disk->read_only, &g_mya_fs, vfs_myafs_ops()) == 0) {
@@ -200,11 +190,19 @@ static void kernel_mount_filesystems(boot_info_t* boot) {
             vfs_fat32_ops()
         );
     }
-    bootstrap_sync_command_manifests();
+    kernel_fixup_bin_permissions();
 
     vfs_ramfs_init(&g_ram_fs);
     (void)vfs_mount("/ram", "ramfs", "ramfs", MYAOS_INVALID_DISK_ID, 0, &g_ram_fs, vfs_ramfs_ops());
     (void)vfs_write_file("/", "/ram/welcome.txt", (const uint8_t*)"this file lives in ramfs", 24u);
+
+    (void)vfs_mkdir("/", "/home");
+
+    vfs_ramfs_init(&g_tmp_fs);
+    (void)vfs_mount("/tmp", "ramfs", "tmpfs", MYAOS_INVALID_DISK_ID, 0, &g_tmp_fs, vfs_ramfs_ops());
+
+    vfs_ramfs_init(&g_run_fs);
+    (void)vfs_mount("/run", "ramfs", "runfs", MYAOS_INVALID_DISK_ID, 0, &g_run_fs, vfs_ramfs_ops());
 
     vfs_sysview_init(&g_dvc_view, VFS_SYSVIEW_KIND_DEVICES);
     (void)vfs_mount("/dvc", "sysview", "devices", MYAOS_INVALID_DISK_ID, 1, &g_dvc_view, vfs_sysview_ops());
@@ -215,6 +213,42 @@ static void kernel_mount_filesystems(boot_info_t* boot) {
     vfs_sysview_init(&g_cfg_view, VFS_SYSVIEW_KIND_CONFIG);
     (void)vfs_mount("/cfg", "sysview", "config", MYAOS_INVALID_DISK_ID, 1, &g_cfg_view, vfs_sysview_ops());
     (void)vfs_mount("/sys", "sysview", "config", MYAOS_INVALID_DISK_ID, 1, &g_cfg_view, vfs_sysview_ops());
+}
+
+static uint8_t kernel_boot_select_recovery(void) {
+    uint64_t start_tick = timer_ticks();
+    uint64_t fallback_spins = 0ull;
+
+    console_write("\nboot menu: [Enter] normal, [R] recovery (auto in 1s)\n");
+    console_write("choice> ");
+    for (;;) {
+        char c = keyboard_read_char();
+        uint64_t now = timer_ticks();
+
+        if (c == 0) {
+            if (now > start_tick) {
+                if (now - start_tick >= KERNEL_BOOT_MENU_TIMEOUT_TICKS) {
+                    break;
+                }
+            } else {
+                fallback_spins++;
+                if (fallback_spins >= KERNEL_BOOT_MENU_FALLBACK_SPINS) {
+                    break;
+                }
+            }
+        } else {
+            if (c == 'r' || c == 'R') {
+                console_write("recovery\n");
+                return 1u;
+            }
+            if (c == '\n' || c == '\r' || c == ' ') {
+                break;
+            }
+        }
+    }
+
+    console_write("normal\n");
+    return 0u;
 }
 
 static int init_step_pmm(boot_info_t* boot) {
@@ -261,8 +295,7 @@ static int init_step_power(boot_info_t* boot) {
 }
 
 static int init_step_keyboard(boot_info_t* boot) {
-    (void)boot;
-    keyboard_init();
+    keyboard_init(boot);
     return 0;
 }
 
@@ -306,7 +339,7 @@ static int init_step_scheduler(boot_info_t* boot) {
 }
 
 static int init_step_interrupts(boot_info_t* boot) {
-    (void)boot;
+    apic_set_boot_info(boot);
     interrupts_init();
     return 0;
 }
@@ -328,42 +361,50 @@ static const kernel_init_step_t g_kernel_init_steps[] = {
     { "power", init_step_power },
     { "keyboard", init_step_keyboard },
     { "blockio", init_step_blockio },
-    { "network", init_step_network },
     { "modules", init_step_modules },
+    { "network", init_step_network },
+    { "interrupts", init_step_interrupts },
     { "vfs", init_step_vfs },
     { "shell", init_step_shell },
     { "syscall", init_step_syscall },
     { "scheduler", init_step_scheduler },
-    { "interrupts", init_step_interrupts },
     { "timer", init_step_timer },
 };
 
 #define KERNEL_INIT_STEP_COUNT ((uint32_t)(sizeof(g_kernel_init_steps) / sizeof(g_kernel_init_steps[0])))
 
 void kernel_main(boot_info_t* boot) {
-    int32_t shell_pid = -1;
+    int32_t init_pid = -1;
     int32_t idle_pid = -1;
-    int shell_rc;
+    int32_t tty_shell_pid = -1;
+    const char* sh_argv[] = {"sh", NULL};
+    int init_rc;
     int idle_rc;
+    uint8_t recovery_mode = 0u;
 
-    dbg_putc('i');
     if (kernel_init_run(boot, g_kernel_init_steps, KERNEL_INIT_STEP_COUNT) != 0) {
-        dbg_putc('X');
         panic_message(kernel_init_failed_step()[0] ? kernel_init_failed_step() : "kernel init failed");
     }
-    dbg_putc('j');
 
-    shell_rc = scheduler_spawn_kernel("shell", shell_main, 0, NULL, 0, &shell_pid);
+    recovery_mode = kernel_boot_select_recovery();
+    shell_set_recovery_mode(recovery_mode);
     idle_rc = scheduler_spawn_kernel("idle", shell_idle_main, 0, NULL, 1, &idle_pid);
-    if (shell_rc != 0) {
-        dbg_putc('S');
-        panic_message("failed to start shell");
+    init_rc = scheduler_spawn_kernel("init", shell_main, 0, NULL, 0, &init_pid);
+
+    if (init_rc != 0) {
+        panic_message("failed to start init");
     }
     if (idle_rc != 0) {
-        dbg_putc('I');
         panic_message("failed to start idle task");
     }
-    dbg_putc('k');
+    (void)scheduler_set_tty_pid(init_pid, 0u);
+
+    for (uint32_t tty = 1u; tty < console_tty_count(); tty++) {
+        if (scheduler_spawn_program("/", "/bin/sh.elf", 1, sh_argv, 1u, &tty_shell_pid) != 0) {
+            continue;
+        }
+        (void)scheduler_set_tty_pid(tty_shell_pid, tty);
+    }
 
     scheduler_run();
 }

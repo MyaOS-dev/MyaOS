@@ -55,9 +55,10 @@ typedef struct {
 
 #define MYA_ALLOC_MAGIC 0x4D59414F53414C4CULL
 
+/* MCC_INLINE mya_malloc */
 static inline void* mya_malloc(size_t size) {
     const size_t align = 16u;
-    const size_t max_size = (size_t)-1;
+    const size_t max_size = 0x7FFFFFF0u;
     size_t aligned_size;
     size_t total_size;
     mya_alloc_header_t* hdr;
@@ -65,7 +66,7 @@ static inline void* mya_malloc(size_t size) {
     if (size == 0u) {
         return NULL;
     }
-    if (size > max_size - (align - 1u)) {
+    if (size > max_size) {
         return NULL;
     }
 
@@ -82,9 +83,10 @@ static inline void* mya_malloc(size_t size) {
 
     hdr->magic = MYA_ALLOC_MAGIC;
     hdr->payload_size = aligned_size;
-    return (void*)(hdr + 1);
+    return (void*)((uint8_t*)hdr + sizeof(mya_alloc_header_t));
 }
 
+/* MCC_INLINE mya_free */
 static inline void mya_free(void* ptr) {
     mya_alloc_header_t* hdr;
 
@@ -92,7 +94,7 @@ static inline void mya_free(void* ptr) {
         return;
     }
 
-    hdr = ((mya_alloc_header_t*)ptr) - 1;
+    hdr = (mya_alloc_header_t*)((uint8_t*)ptr - sizeof(mya_alloc_header_t));
     if (hdr->magic != MYA_ALLOC_MAGIC) {
         return;
     }
@@ -102,14 +104,16 @@ static inline void mya_free(void* ptr) {
     (void)mya_mem_unmap(hdr);
 }
 
+/* MCC_INLINE mya_calloc */
 static inline void* mya_calloc(size_t count, size_t size) {
+    const size_t max_size = 0x7FFFFFF0u;
     uint8_t* out;
     size_t total;
 
     if (count == 0u || size == 0u) {
         return NULL;
     }
-    if (size > ((size_t)-1) / count) {
+    if (count > max_size / size) {
         return NULL;
     }
     total = count * size;

@@ -1,2 +1,2 @@
-exec=/bin/msh.elf
-bash compatibility alias for shell
+exec=/bin/sh.elf
+legacy alias for sh shell

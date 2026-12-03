@@ -52,7 +52,7 @@ tools/myafs_driver/myafsdrv del mydisk.mya /cmd/readme.txt
 `mkfs.myafs` formats:
 
 - `--format legacy` (default): current text-based `MYAFS1` image format (fully supported by `myafsdrv` and host mount module)
-- `--format v2`: new binary MyaFS on-disk layout scaffold (superblock ring + checkpoint package), used to start the next-generation format work
+- `--format v2`: binary MyaFS v2.1 on-disk layout with superblock/checkpoint, native state table (`MYASTA2`), and extent-backed data for files above the inline node payload
 - for block devices (for example `/dev/sdb`), format auto-selects to `v2`
 
 Examples:
@@ -70,6 +70,10 @@ sudo mkfs.myafs /dev/sdb
 - This is a host-side driver/tooling layer for `MyaFS` images.
 - It does not require kernel module installation on host OSes.
 - The in-kernel `MyaFS` backend is still in `kernel/fs/vfs_myafs.c`.
+- `mkfs.myafs --format v2` writes native v2.1 metadata + state table; old v2.0 images remain readable by the kernel path.
+- `mkfs.myafs --extract IMAGE MYAFS_PATH OUT` extracts both inline and extent-backed v2.1 files without the Linux kernel module.
+- `mkfs.myafs --extract-at IMAGE BYTE_OFFSET MYAFS_PATH OUT` does the same for a MyaFS v2 image embedded in a disk partition. Native artifact checks use this to inspect the root partition directly.
+- `myafsdrv` command set remains focused on legacy `MYAFS1` images for now.
 
 ## Linux Kernel Module
 

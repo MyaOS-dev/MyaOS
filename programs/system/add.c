@@ -1,6 +1,12 @@
 #include "../lib/myaos.h"
 #include <stdint.h>
 
+/*
+why
+literally why
+why did I make it?
+ */
+
 static int parse_i64(const char* text, int64_t* out) {
     uint64_t value = 0;
     uint8_t negative = 0;

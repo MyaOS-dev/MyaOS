@@ -6,6 +6,9 @@ int program_main(int argc, char** argv) {
     static uint8_t buf[CAT_BUF_SIZE + 1];
     uint32_t size = 0;
 
+    mya_puts("[debug] show argv0=");
+    mya_putln(argv && argv[0] ? argv[0] : "(null)");
+
     if (argc < 2) {
         mya_putln("usage: cat FILE");
         return 1;

@@ -5,5 +5,5 @@ int demo_add(int a, int b) {
 }
 
 uint32_t demo_magic(void) {
-    return 424242u;
+    return 732394u; //I will change this sometimes, just for fun!
 }

@@ -1,0 +1,3 @@
+LIBRARY forward.dll
+EXPORTS
+    forwarded_add=helper.helper_add @3

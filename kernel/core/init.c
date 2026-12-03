@@ -1,12 +1,37 @@
 #include "init.h"
 #include <stddef.h>
 
+#ifndef MYAOS_DEBUG
+#define MYAOS_DEBUG 0
+#endif
+
 static kernel_init_step_status_t g_steps[KERNEL_INIT_MAX_STEPS];
 static uint32_t g_step_count;
 static uint32_t g_ok_count;
 static int32_t g_failed_rc;
 static char g_last_step[32];
 static char g_failed_step[32];
+
+static inline void init_dbg_putc(char c) {
+#if MYAOS_DEBUG
+    __asm__ __volatile__("outb %0, $0xe9" : : "a"(c));
+#else
+    (void)c;
+#endif
+}
+
+static void init_dbg_puts(const char* s) {
+#if MYAOS_DEBUG
+    if (!s) {
+        return;
+    }
+    while (*s) {
+        init_dbg_putc(*s++);
+    }
+#else
+    (void)s;
+#endif
+}
 
 static void str_copy(char* dst, const char* src, size_t dst_size) {
     size_t i = 0;
@@ -55,9 +80,13 @@ int kernel_init_run(boot_info_t* boot, const kernel_init_step_t* steps, uint32_t
         int32_t rc = -1;
 
         str_copy(g_last_step, g_steps[i].name, sizeof(g_last_step));
+        init_dbg_putc('(');
+        init_dbg_puts(g_steps[i].name);
         if (steps[i].fn) {
             rc = (int32_t)steps[i].fn(boot);
         }
+        init_dbg_putc(rc == 0 ? '+' : '-');
+        init_dbg_putc(')');
 
         g_steps[i].rc = rc;
         if (rc == 0) {

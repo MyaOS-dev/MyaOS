@@ -70,7 +70,7 @@ static int ramfs_ops_list(void* ctx, const char* path, myaos_dirent_t* out, size
 
 static int ramfs_ops_read_file(void* ctx, const char* path, uint8_t* out_buf, uint32_t out_buf_size, uint32_t* out_size) {
     vfs_ramfs_t* mount = (vfs_ramfs_t*)ctx;
-    const char* data = NULL;
+    const uint8_t* data = NULL;
     uint32_t size = 0;
     const char* name;
 
@@ -92,20 +92,14 @@ static int ramfs_ops_read_file(void* ctx, const char* path, uint8_t* out_buf, ui
 
 static int ramfs_ops_write_file(void* ctx, const char* path, const uint8_t* data, uint32_t size) {
     vfs_ramfs_t* mount = (vfs_ramfs_t*)ctx;
-    static char tmp[RAMFS_DATA_MAX];
     const char* name;
 
-    if (size >= RAMFS_DATA_MAX || str_eq(path, "/")) {
+    if (size > RAMFS_DATA_MAX || str_eq(path, "/")) {
         return -1;
     }
 
-    for (uint32_t i = 0; i < size; i++) {
-        tmp[i] = (char)data[i];
-    }
-    tmp[size] = '\0';
-
     name = basename_from_path(path);
-    return ramfs_write(&mount->fs, name, tmp);
+    return ramfs_write(&mount->fs, name, data, size);
 }
 
 static int ramfs_ops_mkdir(void* ctx, const char* path) {

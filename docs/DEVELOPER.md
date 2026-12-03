@@ -10,7 +10,8 @@ Artifacts:
 
 - `build/kernel.elf`
 - `build/BOOTX64.EFI`
-- `build/esp.img`
+- `build/boot.img` (UEFI FAT boot volume)
+- `build/esp.img` (MyaFS v2 root/persistent volume)
 
 ## Run
 
@@ -31,6 +32,25 @@ make gdb-shell
 make test
 make test-runtime
 ```
+
+## Host C Toolchain (`mcc`)
+
+Build a regular C `main()` program for MyaOS (with `stdio.h` / `printf`):
+
+```bash
+mcc programs/samples/hello_stdio.c -o build/hello_stdio.elf
+```
+
+Quick check target:
+
+```bash
+make mcc-hello
+```
+
+In-system command:
+
+- `/bin/mcc.elf` (manifest `mcc`) now has native MCC1 compile mode (no `tcc` wrapper by default).
+- Host `mcc` links user programs through an import runtime (`crt1.o + libc.a`) that loads `/lib/libc.so` at process start.
 
 ## Project Layout
 
@@ -69,7 +89,9 @@ make test-runtime
 
 - User-space dynamic loader helpers: `programs/lib/dynload.h`
 - Demo shared library source: `programs/shared/libdemo.c`
-- Built shared object path in image: `/lib/libdemo.so`
+- Relocation/extern-symbol demo shared library: `programs/shared/liblinkdemo.c`
+- MyaOS libc shared library source: `programs/libc/src/*`
+- Built shared object paths in image: `/lib/libc.so`, `/lib/libdemo.so`, `/lib/liblinkdemo.so`
 - Validation command: `dlcheck`
 
 ## Modules and Optional Components

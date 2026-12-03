@@ -318,11 +318,36 @@ static int fat_ops_is_dir(void* ctx, const char* path) {
     return entry.is_dir ? 1 : 0;
 }
 
+static int fat_writeback_available(const vfs_fat32_t* mount) {
+    if (!mount || mount->demo_mode) {
+        return 0;
+    }
+    if (mount->disk) {
+        return blockio_writeback_available(mount->disk);
+    }
+    if (!mount->boot) {
+        return 0;
+    }
+    if (mount->boot->boot_services_active == 0u || mount->boot->boot_disk_read_only != 0u) {
+        return 0;
+    }
+    if (mount->boot->efi_block_io == 0u || mount->boot->boot_disk_base == 0u || mount->boot->boot_disk_size == 0u) {
+        return 0;
+    }
+    if (mount->boot->boot_disk_block_size == 0u || mount->boot->boot_disk_block_count == 0u) {
+        return 0;
+    }
+    return 1;
+}
+
 static int fat_ops_sync(void* ctx) {
     vfs_fat32_t* mount = (vfs_fat32_t*)ctx;
 
-    if (!mount->dirty || mount->demo_mode) {
+    if (!mount->dirty) {
         return 0;
+    }
+    if (!fat_writeback_available(mount)) {
+        return -1;
     }
 
     if (mount->disk) {
@@ -337,6 +362,10 @@ static int fat_ops_sync(void* ctx) {
     return 0;
 }
 
+static int fat_ops_can_persist_write(void* ctx) {
+    return fat_writeback_available((const vfs_fat32_t*)ctx) ? 1 : 0;
+}
+
 static const vfs_ops_t g_fat_ops = {
     .list = fat_ops_list,
     .read_file = fat_ops_read_file,
@@ -346,6 +375,7 @@ static const vfs_ops_t g_fat_ops = {
     .remove = fat_ops_remove,
     .is_dir = fat_ops_is_dir,
     .sync = fat_ops_sync,
+    .can_persist_write = fat_ops_can_persist_write,
 };
 
 int vfs_fat32_mount_boot(vfs_fat32_t* mount, boot_info_t* boot) {
