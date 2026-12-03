@@ -1,5 +1,7 @@
 #include "rtl8169.h"
+#include "atomic.h"
 #include "device.h"
+#include "paging.h"
 #include "pci.h"
 #include <stddef.h>
 
@@ -104,7 +106,7 @@ static void cpu_relax(void) {
 }
 
 static void barrier(void) {
-    __sync_synchronize();
+    mya_atomic_fence();
 }
 
 static inline void io_out8(uint16_t port, uint8_t value) {
@@ -264,7 +266,7 @@ static void rtl8169_init_rings(void) {
     for (uint32_t i = 0; i < RTL8169_TX_DESC_COUNT; i++) {
         g_tx_desc[i].opts1 = (i == (RTL8169_TX_DESC_COUNT - 1u)) ? RTL8169_DESC_EOR : 0u;
         g_tx_desc[i].opts2 = 0u;
-        g_tx_desc[i].addr = (uint64_t)(uintptr_t)&g_tx_buf[i][0];
+        g_tx_desc[i].addr = paging_ptr_to_phys(&g_tx_buf[i][0]);
     }
 
     for (uint32_t i = 0; i < RTL8169_RX_DESC_COUNT; i++) {
@@ -274,7 +276,7 @@ static void rtl8169_init_rings(void) {
         }
         g_rx_desc[i].opts1 = flags;
         g_rx_desc[i].opts2 = 0u;
-        g_rx_desc[i].addr = (uint64_t)(uintptr_t)&g_rx_buf[i][0];
+        g_rx_desc[i].addr = paging_ptr_to_phys(&g_rx_buf[i][0]);
     }
 
     g_rtl8169.tx_next = 0u;
@@ -311,7 +313,7 @@ static int rtl8169_configure_access(uint8_t bus, uint8_t slot, uint8_t func) {
 
     if (mmio_base != 0u) {
         g_rtl8169.access_mode = RTL8169_ACCESS_MMIO;
-        g_rtl8169.mmio_base = (volatile uint8_t*)(uintptr_t)mmio_base;
+        g_rtl8169.mmio_base = (volatile uint8_t*)paging_phys_to_ptr(mmio_base);
         g_rtl8169.io_base = 0u;
         return 0;
     }
@@ -334,7 +336,7 @@ static int rtl8169_configure_access(uint8_t bus, uint8_t slot, uint8_t func) {
             }
         } else if ((bar0 & 0xFFFFFFF0u) != 0u) {
             g_rtl8169.access_mode = RTL8169_ACCESS_MMIO;
-            g_rtl8169.mmio_base = (volatile uint8_t*)(uintptr_t)(uint64_t)(bar0 & 0xFFFFFFF0u);
+            g_rtl8169.mmio_base = (volatile uint8_t*)paging_phys_to_ptr((uint64_t)(bar0 & 0xFFFFFFF0u));
             g_rtl8169.io_base = 0u;
             return 0;
         }
@@ -391,10 +393,10 @@ int rtl8169_init_pci(uint8_t bus, uint8_t slot, uint8_t func, uint16_t dev_id) {
     rtl_write16(RTL8169_REG_ISR, 0xFFFFu);
     rtl_write16(RTL8169_REG_RMS, 1536u);
     rtl_write16(RTL8169_REG_CPLUSCMD, 0x0000u);
-    rtl_write32(RTL8169_REG_TNPDS_LO, (uint32_t)(uintptr_t)&g_tx_desc[0]);
-    rtl_write32(RTL8169_REG_TNPDS_HI, (uint32_t)((uint64_t)(uintptr_t)&g_tx_desc[0] >> 32));
-    rtl_write32(RTL8169_REG_RDSAR_LO, (uint32_t)(uintptr_t)&g_rx_desc[0]);
-    rtl_write32(RTL8169_REG_RDSAR_HI, (uint32_t)((uint64_t)(uintptr_t)&g_rx_desc[0] >> 32));
+    rtl_write32(RTL8169_REG_TNPDS_LO, (uint32_t)paging_ptr_to_phys(&g_tx_desc[0]));
+    rtl_write32(RTL8169_REG_TNPDS_HI, (uint32_t)(paging_ptr_to_phys(&g_tx_desc[0]) >> 32));
+    rtl_write32(RTL8169_REG_RDSAR_LO, (uint32_t)paging_ptr_to_phys(&g_rx_desc[0]));
+    rtl_write32(RTL8169_REG_RDSAR_HI, (uint32_t)(paging_ptr_to_phys(&g_rx_desc[0]) >> 32));
     rtl_write32(RTL8169_REG_TCR, 0x03000700u);
     rtl_write32(
         RTL8169_REG_RCR,

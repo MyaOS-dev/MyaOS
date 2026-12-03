@@ -1,0 +1,4 @@
+LIBRARY helper.dll
+EXPORTS
+    helper_add @7
+    helper_status @8

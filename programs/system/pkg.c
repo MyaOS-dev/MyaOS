@@ -17,6 +17,10 @@
 #define PKG_KMOD_DIR_PREFIX "/lib/modules/"
 #define PKG_KMOD_SUFFIX ".kmod"
 #define PKG_CURL_EXEC "/bin/curl.elf"
+#define PKG_CURL_TIMEOUT_POLLS_INDEX 6000u
+#define PKG_CURL_TIMEOUT_POLLS_PACKAGE 30000u
+#define PKG_CURL_WAIT_GRACE_POLLS 2000u
+#define PKG_CURL_KILL_WAIT_POLLS 1000u
 
 #define MPKG_HEADER_SIZE 64u
 #define MPKG_VERSION 1u
@@ -141,6 +145,27 @@ static char to_lower_char(char c) {
         return (char)(c - 'A' + 'a');
     }
     return c;
+}
+
+static int str_eq_ci(const char* a, const char* b);
+
+static const char* path_basename(const char* path) {
+    const char* base = path ? path : "";
+    const char* p = base;
+
+    while (*p) {
+        if (*p == '/') {
+            base = p + 1;
+        }
+        p++;
+    }
+
+    return base;
+}
+
+static int invoked_as_update(const char* argv0) {
+    const char* base = path_basename(argv0);
+    return str_eq_ci(base, "update");
 }
 
 static int str_contains_ci(const char* text, const char* needle) {
@@ -746,6 +771,42 @@ static int wait_child_exit(int32_t pid, int32_t* out_exit_code) {
     }
 }
 
+static int wait_child_exit_timed(int32_t pid, int32_t* out_exit_code, uint32_t max_polls, uint8_t* out_timed_out) {
+    int32_t exit_code = 0;
+    uint32_t polls = 0u;
+
+    if (out_timed_out) {
+        *out_timed_out = 0u;
+    }
+
+    if (pid <= 0) {
+        return -1;
+    }
+
+    for (;;) {
+        int rc = mya_proc_wait_poll(pid, &exit_code);
+        if (rc < 0) {
+            return -1;
+        }
+        if (rc > 0) {
+            if (out_exit_code) {
+                *out_exit_code = exit_code;
+            }
+            return 0;
+        }
+        if (max_polls > 0u) {
+            if (polls >= max_polls) {
+                if (out_timed_out) {
+                    *out_timed_out = 1u;
+                }
+                return -1;
+            }
+            polls++;
+        }
+        mya_proc_yield();
+    }
+}
+
 static int build_download_temp_path(const char* suffix, char* out_path, uint32_t out_size) {
     uint32_t pos = 0u;
     int32_t pid = mya_proc_getpid();
@@ -775,12 +836,19 @@ static int build_download_temp_path(const char* suffix, char* out_path, uint32_t
 }
 
 static int download_url_to_temp_file(const char* url, const char* suffix, char* out_path, uint32_t out_size) {
-    const char* curl_argv[5];
+    const char* curl_argv[7];
     int32_t pid = -1;
     int32_t exit_code = 0;
+    char timeout_text[16];
+    uint32_t timeout_polls = PKG_CURL_TIMEOUT_POLLS_PACKAGE;
+    uint32_t wait_polls;
+    uint8_t timed_out = 0u;
 
     if (!is_remote_url(url) || !suffix || !out_path || out_size == 0u) {
         return -1;
+    }
+    if (str_eq(suffix, ".idx")) {
+        timeout_polls = PKG_CURL_TIMEOUT_POLLS_INDEX;
     }
 
     ensure_dir_tree("/var");
@@ -792,14 +860,34 @@ static int download_url_to_temp_file(const char* url, const char* suffix, char* 
     curl_argv[0] = "curl";
     curl_argv[1] = "-o";
     curl_argv[2] = out_path;
-    curl_argv[3] = url;
-    curl_argv[4] = NULL;
+    curl_argv[3] = "--timeout-polls";
+    mya_u32_to_dec(timeout_polls, timeout_text, sizeof(timeout_text));
+    curl_argv[4] = timeout_text;
+    curl_argv[5] = url;
+    curl_argv[6] = NULL;
 
-    if (mya_proc_spawn(PKG_CURL_EXEC, 4, curl_argv, 0u, &pid) != 0 || pid <= 0) {
+    if (mya_proc_spawn(PKG_CURL_EXEC, 6, curl_argv, 0u, &pid) != 0 || pid <= 0) {
         mya_putln("pkg: failed to start curl downloader");
         return -1;
     }
-    if (wait_child_exit(pid, &exit_code) != 0 || exit_code != 0) {
+    wait_polls = timeout_polls;
+    if (wait_polls > 0xFFFFFFFFu - PKG_CURL_WAIT_GRACE_POLLS) {
+        wait_polls = 0xFFFFFFFFu;
+    } else {
+        wait_polls += PKG_CURL_WAIT_GRACE_POLLS;
+    }
+    if (wait_child_exit_timed(pid, &exit_code, wait_polls, &timed_out) != 0) {
+        if (timed_out) {
+            (void)mya_proc_kill(pid, 124);
+            (void)wait_child_exit_timed(pid, NULL, PKG_CURL_KILL_WAIT_POLLS, NULL);
+            mya_putln("pkg: downloader timed out");
+        } else {
+            mya_putln("pkg: downloader wait failed");
+        }
+        (void)mya_fs_remove(out_path);
+        return -1;
+    }
+    if (exit_code != 0) {
         (void)mya_fs_remove(out_path);
         mya_putln("pkg: download failed");
         return -1;
@@ -1296,27 +1384,12 @@ static int install_single_file_blob(
     return 0;
 }
 
-static int build_boot_bin_exec_path(const char* exec_path, char* out, uint32_t out_size) {
-    uint32_t pos = 0u;
-
-    if (!exec_path || !out || out_size == 0u || !str_starts_with(exec_path, "/bin/")) {
-        return -1;
-    }
-    out[0] = '\0';
-    if (append_text(out, out_size, &pos, "/boot/bin/") != 0 ||
-        append_text(out, out_size, &pos, exec_path + 5) != 0) {
-        return -1;
-    }
-    return 0;
-}
-
-static int spawn_program_with_bin_fallback(
+static int spawn_program(
     const char* exec_path,
     int argc,
     const char* const* argv,
     int32_t* out_exit_code
 ) {
-    char fallback[MYAOS_PATH_MAX];
     int32_t pid = -1;
     int rc;
 
@@ -1325,9 +1398,6 @@ static int spawn_program_with_bin_fallback(
     }
 
     rc = mya_proc_spawn(exec_path, argc, argv, 0u, &pid);
-    if (rc != 0 && build_boot_bin_exec_path(exec_path, fallback, sizeof(fallback)) == 0) {
-        rc = mya_proc_spawn(fallback, argc, argv, 0u, &pid);
-    }
     if (rc != 0 || pid <= 0) {
         return -1;
     }
@@ -1362,10 +1432,10 @@ static int run_pkg_script(const char* phase, const char* script_body, uint8_t dr
         return -1;
     }
 
-    argv[0] = "msh";
+    argv[0] = "sh";
     argv[1] = script_path;
     argv[2] = NULL;
-    if (spawn_program_with_bin_fallback("/bin/msh.elf", 2, argv, &exit_code) != 0) {
+    if (spawn_program("/bin/sh.elf", 2, argv, &exit_code) != 0) {
         (void)mya_fs_remove(script_path);
         return -1;
     }
@@ -2612,15 +2682,24 @@ static void print_usage(void) {
     mya_putln("  pkg avail [repo_index]");
     mya_putln("  pkg install-from <name> [repo_index]");
     mya_putln("  pkg upgrade [repo_index]");
+    mya_putln("  pkg update [repo_index]");
     mya_putln("  pkg downgrade <name> <version> [repo_index]");
-    mya_putln("  pkg dry-run <install|install-from|upgrade|downgrade|remove> ...");
+    mya_putln("  pkg dry-run <install|install-from|upgrade|update|downgrade|remove> ...");
     mya_putln("  pkg repo-init [repo_index]");
     mya_putln("  pkg repo-add <repo_index> <name> <version> <package_path_or_url> [abi]");
+    mya_putln("  update [repo_index] (alias)");
 }
 
 int program_main(int argc, char** argv) {
     const char* cmd;
     const char* index_path = PKG_INDEX_DEFAULT;
+
+    if (argc > 0 && argv && invoked_as_update(argv[0])) {
+        if (argc >= 2) {
+            index_path = argv[1];
+        }
+        return cmd_upgrade(index_path);
+    }
 
     if (argc < 2) {
         print_usage();
@@ -2699,7 +2778,7 @@ int program_main(int argc, char** argv) {
         return cmd_install_from(argv[2], index_path);
     }
 
-    if (str_eq(cmd, "upgrade")) {
+    if (str_eq(cmd, "upgrade") || str_eq(cmd, "update")) {
         if (argc >= 3) {
             index_path = argv[2];
         }
@@ -2739,7 +2818,7 @@ int program_main(int argc, char** argv) {
             }
             return cmd_install_from_ex(argv[3], index_path, 1u);
         }
-        if (str_eq(argv[2], "upgrade")) {
+        if (str_eq(argv[2], "upgrade") || str_eq(argv[2], "update")) {
             if (argc >= 4) {
                 index_path = argv[3];
             }

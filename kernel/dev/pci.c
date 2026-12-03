@@ -1,4 +1,5 @@
 #include "pci.h"
+#include "paging.h"
 
 #define PCI_CONFIG_ADDRESS 0xCF8u
 #define PCI_CONFIG_DATA 0xCFCu
@@ -243,7 +244,7 @@ static int pci_enable_msix_internal(
     }
 
     table_base += (uint64_t)table_offset;
-    entry = (volatile uint32_t*)(uintptr_t)table_base;
+    entry = (volatile uint32_t*)paging_phys_to_ptr(table_base);
 
     pci_disable_msi_if_present(bus, slot, func);
 

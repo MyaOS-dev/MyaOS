@@ -124,6 +124,64 @@ typedef struct {
    uint64_t at_clktck;
 } linux_stack_aux_t;
 
+typedef struct {
+   uint64_t r_offset;
+   uint64_t r_info;
+   int64_t r_addend;
+} elf64_rela_t;
+
+#define ELF64_R_TYPE(info) ((uint32_t)((info) & 0xFFFFFFFFu))
+#define R_X86_64_RELATIVE 8u
+
+static int apply_image_relative_relocs(uint64_t user_image_base, const elf_image_t* image) {
+   uint64_t rela_ent;
+   uint64_t rela_off;
+   uint64_t count;
+   const uint8_t* rela_bytes;
+
+   if (!image || !image->load_base || image->load_size == 0u || image->rela_size == 0u) {
+       return 0;
+   }
+
+   rela_ent = image->rela_ent ? image->rela_ent : (uint64_t)sizeof(elf64_rela_t);
+   if (rela_ent < (uint64_t)sizeof(elf64_rela_t) || image->rela_size % rela_ent != 0u) {
+       return -1;
+   }
+   if (image->rela_vaddr < image->vaddr_base) {
+       return -1;
+   }
+
+   rela_off = image->rela_vaddr - image->vaddr_base;
+   if (rela_off > image->load_size || image->rela_size > image->load_size - rela_off) {
+       return -1;
+   }
+
+   rela_bytes = (const uint8_t*)image->load_base + rela_off;
+   count = image->rela_size / rela_ent;
+   for (uint64_t i = 0u; i < count; i++) {
+       const elf64_rela_t* rela = (const elf64_rela_t*)(const void*)(rela_bytes + (i * rela_ent));
+       uint64_t target_off;
+       uint64_t value;
+
+       if (ELF64_R_TYPE(rela->r_info) != R_X86_64_RELATIVE) {
+           return -1;
+       }
+       if (rela->r_offset < image->vaddr_base) {
+           return -1;
+       }
+
+       target_off = rela->r_offset - image->vaddr_base;
+       if (target_off > image->load_size || sizeof(uint64_t) > image->load_size - target_off) {
+           return -1;
+       }
+
+       value = user_image_base + (uint64_t)rela->r_addend;
+       *((uint64_t*)(uintptr_t)(user_image_base + target_off)) = value;
+   }
+
+   return 0;
+}
+
 static int build_user_linux_stack(sched_proc_t* proc, uint64_t stack_top, const linux_stack_aux_t* aux) {
    uint64_t arg_ptrs[SCHED_LINUX_ARGV_MAX];
    uint64_t cursor;
@@ -252,7 +310,7 @@ int setup_user_process_image(
    uint8_t has_interp = 0u;
    linux_stack_aux_t aux;
    uint8_t trampoline[11] = {
-       0x89, 0xC7,
+       0x89, 0xC3,
        0xB8, 0x00, 0x00, 0x00, 0x00,
        0xCD, 0x80,
        0xEB, 0xFE,
@@ -309,6 +367,7 @@ int setup_user_process_image(
    proc->user_region_end = base + USER_REGION_STRIDE;
    proc->user_mmap_next = base + USER_MMAP_MIN_OFFSET;
    proc->user_fs_base = 0u;
+   proc->user_gs_base = 0u;
    proc->linux_brk_base = align_up(proc->user_image_base + total_image_size, PAGE_SIZE);
    proc->linux_brk_current = proc->linux_brk_base;
    proc->linux_brk_limit = proc->linux_brk_base;
@@ -330,6 +389,11 @@ int setup_user_process_image(
    if (has_interp) {
        uint64_t interp_base = base + interp_offset;
        mem_copy((void*)(uintptr_t)interp_base, interp_image->load_base, (size_t)interp_image->load_size);
+   }
+   if (!has_interp && apply_image_relative_relocs(proc->user_image_base, image) != 0) {
+       (void)paging_switch_to(prev_cr3);
+       free_user_space(proc);
+       return -1;
    }
 
    if (paging_alloc_user_range(proc->user_trampoline, PAGE_SIZE, 1u) != 0) {
@@ -425,4 +489,3 @@ int setup_user_process_image(
    (void)paging_switch_to(prev_cr3);
    return 0;
 }
-

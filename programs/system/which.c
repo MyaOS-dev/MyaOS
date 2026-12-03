@@ -139,9 +139,7 @@ int program_main(int argc, char** argv) {
     }
 
     print_manifest_matches("/cmd", pattern, &found);
-    print_manifest_matches("/boot/cmd", pattern, &found);
     print_elf_matches("/bin", pattern, &found);
-    print_elf_matches("/boot/bin", pattern, &found);
 
     if (found == 0u) {
         mya_putln("which: no commands matched");

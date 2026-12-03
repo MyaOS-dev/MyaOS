@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define MYAOS_ABI_VERSION_MAJOR 1u
-#define MYAOS_ABI_VERSION_MINOR 15u
+#define MYAOS_ABI_VERSION_MINOR 19u
 #define MYAOS_ABI_VERSION_PATCH 0u
 #define MYAOS_ABI_VERSION_ENCODE(major, minor, patch) (((major) * 10000u) + ((minor) * 100u) + (patch))
 #define MYAOS_ABI_VERSION \
@@ -151,6 +151,46 @@ enum {
 enum {
     MYAOS_MEM_MAP_WRITABLE = 0x1u,
 };
+
+enum {
+    MYAOS_MEM_PROT_READ = 0x1u,
+    MYAOS_MEM_PROT_WRITE = 0x2u,
+    MYAOS_MEM_PROT_EXEC = 0x4u,
+};
+
+enum {
+    MYAOS_MEM_MAP_EX_FIXED = 0x1u,
+};
+
+enum {
+    MYAOS_MEM_STATE_FREE = 0u,
+    MYAOS_MEM_STATE_COMMITTED = 1u,
+    MYAOS_MEM_STATE_SWAPPED = 2u,
+};
+
+#define MYAOS_MEM_STRUCT_VERSION 1u
+
+typedef struct {
+    uint32_t size;
+    uint16_t version;
+    uint16_t reserved0;
+    uint32_t flags;
+    uint32_t protection;
+    uint64_t address;
+    uint64_t length;
+    uint64_t reserved1;
+} myaos_mem_map_ex_t;
+
+typedef struct {
+    uint32_t size;
+    uint16_t version;
+    uint16_t reserved0;
+    uint32_t state;
+    uint32_t protection;
+    uint64_t base;
+    uint64_t length;
+    uint64_t reserved1;
+} myaos_mem_query_t;
 
 enum {
     MYAOS_SOCK_PROTO_TCP = 6u,
@@ -413,6 +453,17 @@ enum {
     MYAOS_SYS_INPUT_WAIT = 118,
     MYAOS_SYS_EVENT_POLL = 119,
     MYAOS_SYS_MOD_LOAD_FILE = 120,
+    MYAOS_SYS_DEV_DISK_READ = 121,
+    MYAOS_SYS_DEV_DISK_WRITE = 122,
+    MYAOS_SYS_DEV_DISK_SYNC = 123,
+    MYAOS_SYS_THREAD_SET_GS = 124,
+    MYAOS_SYS_MEM_MAP_EX = 125,
+    MYAOS_SYS_MEM_PROTECT = 126,
+    MYAOS_SYS_MEM_QUERY = 127,
+    MYAOS_SYS_THREAD_SET_FS = 128,
+    MYAOS_SYS_RANDOM = 129,
+    MYAOS_SYS_WAIT_ADDRESS = 130,
+    MYAOS_SYS_WAKE_ADDRESS = 131,
 };
 
 #endif

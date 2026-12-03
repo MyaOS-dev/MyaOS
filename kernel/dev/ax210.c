@@ -1,5 +1,6 @@
 #include "ax210.h"
 #include "device.h"
+#include "paging.h"
 #include "pci.h"
 #include "vfs.h"
 #include <stddef.h>
@@ -168,7 +169,7 @@ int ax210_init_pci(uint8_t bus, uint8_t slot, uint8_t func, uint16_t dev_id) {
         }
         if (mmio_base != 0u) {
             g_ax210.mmio_base = mmio_base;
-            g_ax210.mmio = (volatile uint8_t*)(uintptr_t)mmio_base;
+            g_ax210.mmio = (volatile uint8_t*)paging_phys_to_ptr(mmio_base);
             g_ax210.has_mmio = 1u;
         }
     }

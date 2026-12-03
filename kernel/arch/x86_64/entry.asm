@@ -5,7 +5,7 @@ SECTION .text
 _start:
     cli
     cld
-    mov rsp, stack_top
+    lea rsp, [rel stack_top]
     and rsp, -16
     call kernel_main
 .hang:

@@ -6,32 +6,21 @@
 #define PATHINFO_PKG_MAX 32u
 
 typedef struct {
-    const char* path;
-    const char* desc;
-} path_desc_t;
-
-static const path_desc_t g_paths[] = {
-    {"/", "root filesystem"},
-    {"/boot", "boot volume and fallback commands/programs"},
-    {"/bin", "user executable programs (.elf)"},
-    {"/cmd", "command manifests (.cmd)"},
-    {"/home", "user data"},
-    {"/tmp", "temporary files"},
-    {"/var", "variable state"},
-    {"/var/run", "runtime service/process state"},
-    {"/sys", "system virtual information/configuration"},
-    {"/dev", "device namespace"},
-    {"/ram", "ramfs scratch mount"},
-};
-
-typedef struct {
     char name[MYAOS_NAME_MAX];
     char version[32];
     char source[MYAOS_PATH_MAX];
 } package_hit_t;
 
+static myaos_mount_info_t g_mounts_buf[PATHINFO_MAX_MOUNTS];
+static myaos_dirent_t g_pkg_entries_buf[PATHINFO_PKG_MAX];
+static uint8_t g_pkg_meta_buf[PATHINFO_META_MAX];
+static package_hit_t g_pkg_hits_buf[PATHINFO_PKG_MAX];
+
 static int str_eq(const char* a, const char* b) {
     uint32_t i = 0;
+    if (!a || !b) {
+        return 0;
+    }
     while (a[i] && b[i]) {
         if (a[i] != b[i]) {
             return 0;
@@ -41,8 +30,31 @@ static int str_eq(const char* a, const char* b) {
     return a[i] == b[i];
 }
 
+static void sanitize_mount_entries(myaos_mount_info_t* entries, uint32_t count) {
+    if (!entries) {
+        return;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        entries[i].path[MYAOS_PATH_MAX - 1u] = '\0';
+        entries[i].fs_name[MYAOS_NAME_MAX - 1u] = '\0';
+        entries[i].source[MYAOS_NAME_MAX - 1u] = '\0';
+    }
+}
+
+static void sanitize_dir_entries(myaos_dirent_t* entries, uint32_t count) {
+    if (!entries) {
+        return;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        entries[i].name[MYAOS_NAME_MAX - 1u] = '\0';
+    }
+}
+
 static int str_starts_with(const char* text, const char* prefix) {
     uint32_t i = 0;
+    if (!text || !prefix) {
+        return 0;
+    }
     while (prefix[i]) {
         if (text[i] != prefix[i]) {
             return 0;
@@ -147,7 +159,6 @@ static void print_mapping(const char* path, const char* desc) {
 }
 
 static void print_mount_info(const char* path) {
-    myaos_mount_info_t mounts[PATHINFO_MAX_MOUNTS];
     myaos_mount_info_t* best = NULL;
     uint32_t count = 0u;
     uint32_t best_len = 0u;
@@ -155,18 +166,22 @@ static void print_mount_info(const char* path) {
     if (!path) {
         return;
     }
-    if (mya_fs_mounts(mounts, PATHINFO_MAX_MOUNTS, &count) != 0) {
+    if (mya_fs_mounts(g_mounts_buf, PATHINFO_MAX_MOUNTS, &count) != 0) {
         return;
     }
+    if (count > PATHINFO_MAX_MOUNTS) {
+        count = PATHINFO_MAX_MOUNTS;
+    }
+    sanitize_mount_entries(g_mounts_buf, count);
 
     for (uint32_t i = 0; i < count; i++) {
         uint32_t len;
-        if (!path_has_prefix(path, mounts[i].path)) {
+        if (!path_has_prefix(path, g_mounts_buf[i].path)) {
             continue;
         }
-        len = str_len(mounts[i].path);
+        len = str_len(g_mounts_buf[i].path);
         if (!best || len > best_len) {
-            best = &mounts[i];
+            best = &g_mounts_buf[i];
             best_len = len;
         }
     }
@@ -216,8 +231,6 @@ static char* next_line(char** io_cursor) {
 }
 
 static int find_package_hits(const char* path, package_hit_t* out_hits, uint32_t max_hits, uint32_t* out_count) {
-    myaos_dirent_t entries[PATHINFO_PKG_MAX];
-    uint8_t meta_buf[PATHINFO_META_MAX];
     uint32_t count = 0u;
     uint32_t found = 0u;
 
@@ -226,9 +239,13 @@ static int find_package_hits(const char* path, package_hit_t* out_hits, uint32_t
     }
     *out_count = 0u;
 
-    if (mya_fs_list("/var/pkg", entries, PATHINFO_PKG_MAX, &count) != 0) {
+    if (mya_fs_list("/var/pkg", g_pkg_entries_buf, PATHINFO_PKG_MAX, &count) != 0) {
         return -1;
     }
+    if (count > PATHINFO_PKG_MAX) {
+        count = PATHINFO_PKG_MAX;
+    }
+    sanitize_dir_entries(g_pkg_entries_buf, count);
 
     for (uint32_t i = 0; i < count && found < max_hits; i++) {
         char meta_path[MYAOS_PATH_MAX];
@@ -238,32 +255,35 @@ static int find_package_hits(const char* path, package_hit_t* out_hits, uint32_t
         uint32_t name_len;
         uint8_t matched = 0u;
 
-        if (entries[i].type != MYAOS_NODE_FILE || !str_ends_with(entries[i].name, ".meta")) {
+        if (g_pkg_entries_buf[i].type != MYAOS_NODE_FILE || !str_ends_with(g_pkg_entries_buf[i].name, ".meta")) {
             continue;
         }
 
-        if (str_len(entries[i].name) + 10u >= sizeof(meta_path)) {
+        if (str_len(g_pkg_entries_buf[i].name) + 10u >= sizeof(meta_path)) {
             continue;
         }
         str_copy(meta_path, "/var/pkg/", sizeof(meta_path));
-        str_copy(meta_path + 9, entries[i].name, (uint32_t)(sizeof(meta_path) - 9u));
-        if (mya_fs_read(meta_path, meta_buf, PATHINFO_META_MAX - 1u, &read_size) != 0) {
+        str_copy(meta_path + 9, g_pkg_entries_buf[i].name, (uint32_t)(sizeof(meta_path) - 9u));
+        if (mya_fs_read(meta_path, g_pkg_meta_buf, PATHINFO_META_MAX - 1u, &read_size) != 0) {
             continue;
         }
-        meta_buf[read_size] = '\0';
+        if (read_size >= PATHINFO_META_MAX) {
+            read_size = PATHINFO_META_MAX - 1u;
+        }
+        g_pkg_meta_buf[read_size] = '\0';
 
-        name_len = str_len(entries[i].name);
+        name_len = str_len(g_pkg_entries_buf[i].name);
         if (name_len <= 5u) {
             continue;
         }
-        str_copy(pkg_name, entries[i].name, sizeof(pkg_name));
+        str_copy(pkg_name, g_pkg_entries_buf[i].name, sizeof(pkg_name));
         pkg_name[name_len - 5u] = '\0';
 
         str_copy(out_hits[found].name, pkg_name, sizeof(out_hits[found].name));
         out_hits[found].version[0] = '\0';
         out_hits[found].source[0] = '\0';
 
-        cursor = (char*)meta_buf;
+        cursor = (char*)g_pkg_meta_buf;
         for (;;) {
             char* line = next_line(&cursor);
             if (!line) {
@@ -290,23 +310,25 @@ static int find_package_hits(const char* path, package_hit_t* out_hits, uint32_t
 }
 
 static void print_package_hits(const char* path) {
-    package_hit_t hits[PATHINFO_PKG_MAX];
     uint32_t count = 0u;
 
-    if (find_package_hits(path, hits, PATHINFO_PKG_MAX, &count) != 0) {
+    if (find_package_hits(path, g_pkg_hits_buf, PATHINFO_PKG_MAX, &count) != 0) {
         return;
+    }
+    if (count > PATHINFO_PKG_MAX) {
+        count = PATHINFO_PKG_MAX;
     }
 
     for (uint32_t i = 0; i < count; i++) {
         mya_puts("package=");
-        mya_puts(hits[i].name[0] ? hits[i].name : "unknown");
-        if (hits[i].version[0]) {
+        mya_puts(g_pkg_hits_buf[i].name[0] ? g_pkg_hits_buf[i].name : "unknown");
+        if (g_pkg_hits_buf[i].version[0]) {
             mya_puts(" version=");
-            mya_puts(hits[i].version);
+            mya_puts(g_pkg_hits_buf[i].version);
         }
-        if (hits[i].source[0]) {
+        if (g_pkg_hits_buf[i].source[0]) {
             mya_puts(" source=");
-            mya_puts(hits[i].source);
+            mya_puts(g_pkg_hits_buf[i].source);
         }
         mya_putln("");
     }
@@ -319,9 +341,17 @@ static void print_usage(void) {
 }
 
 static void print_all(void) {
-    for (uint32_t i = 0; i < (uint32_t)(sizeof(g_paths) / sizeof(g_paths[0])); i++) {
-        print_mapping(g_paths[i].path, g_paths[i].desc);
-    }
+    print_mapping("/", "root filesystem");
+    print_mapping("/boot", "boot volume and fallback commands/programs");
+    print_mapping("/bin", "user executable programs (.elf)");
+    print_mapping("/cmd", "command manifests (.cmd)");
+    print_mapping("/home", "user data");
+    print_mapping("/tmp", "temporary files");
+    print_mapping("/var", "variable state");
+    print_mapping("/var/run", "runtime service/process state");
+    print_mapping("/sys", "system virtual information/configuration");
+    print_mapping("/dev", "device namespace");
+    print_mapping("/ram", "ramfs scratch mount");
 }
 
 static int explain_one(const char* raw_path) {
@@ -333,12 +363,60 @@ static int explain_one(const char* raw_path) {
         return -1;
     }
 
-    for (uint32_t i = 0; i < (uint32_t)(sizeof(g_paths) / sizeof(g_paths[0])); i++) {
-        if (str_eq(path, g_paths[i].path)) {
-            print_mapping(g_paths[i].path, g_paths[i].desc);
-            rc = 0;
-            goto done;
-        }
+    if (str_eq(path, "/")) {
+        print_mapping("/", "root filesystem");
+        rc = 0;
+        goto done;
+    }
+    if (str_eq(path, "/boot")) {
+        print_mapping("/boot", "boot volume and fallback commands/programs");
+        rc = 0;
+        goto done;
+    }
+    if (str_eq(path, "/bin")) {
+        print_mapping("/bin", "user executable programs (.elf)");
+        rc = 0;
+        goto done;
+    }
+    if (str_eq(path, "/cmd")) {
+        print_mapping("/cmd", "command manifests (.cmd)");
+        rc = 0;
+        goto done;
+    }
+    if (str_eq(path, "/home")) {
+        print_mapping("/home", "user data");
+        rc = 0;
+        goto done;
+    }
+    if (str_eq(path, "/tmp")) {
+        print_mapping("/tmp", "temporary files");
+        rc = 0;
+        goto done;
+    }
+    if (str_eq(path, "/var")) {
+        print_mapping("/var", "variable state");
+        rc = 0;
+        goto done;
+    }
+    if (str_eq(path, "/var/run")) {
+        print_mapping("/var/run", "runtime service/process state");
+        rc = 0;
+        goto done;
+    }
+    if (str_eq(path, "/sys")) {
+        print_mapping("/sys", "system virtual information/configuration");
+        rc = 0;
+        goto done;
+    }
+    if (str_eq(path, "/dev")) {
+        print_mapping("/dev", "device namespace");
+        rc = 0;
+        goto done;
+    }
+    if (str_eq(path, "/ram")) {
+        print_mapping("/ram", "ramfs scratch mount");
+        rc = 0;
+        goto done;
     }
 
     if (str_starts_with(path, "/home/")) {

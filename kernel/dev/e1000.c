@@ -1,6 +1,7 @@
 #include "e1000.h"
 #include "apic.h"
 #include "device.h"
+#include "paging.h"
 #include "pci.h"
 #include <stddef.h>
 
@@ -208,10 +209,10 @@ static int find_supported_device(uint8_t* out_bus, uint8_t* out_slot, uint8_t* o
 }
 
 static void init_tx_ring(void) {
-    uint64_t tx_phys = (uint64_t)(uintptr_t)&g_tx_desc[0];
+    uint64_t tx_phys = paging_ptr_to_phys(&g_tx_desc[0]);
 
     for (uint32_t i = 0; i < E1000_TX_DESC_COUNT; i++) {
-        g_tx_desc[i].addr = (uint64_t)(uintptr_t)&g_tx_buf[i][0];
+        g_tx_desc[i].addr = paging_ptr_to_phys(&g_tx_buf[i][0]);
         g_tx_desc[i].length = 0u;
         g_tx_desc[i].cso = 0u;
         g_tx_desc[i].cmd = 0u;
@@ -237,10 +238,10 @@ static void init_tx_ring(void) {
 }
 
 static void init_rx_ring(void) {
-    uint64_t rx_phys = (uint64_t)(uintptr_t)&g_rx_desc[0];
+    uint64_t rx_phys = paging_ptr_to_phys(&g_rx_desc[0]);
 
     for (uint32_t i = 0; i < E1000_RX_DESC_COUNT; i++) {
-        g_rx_desc[i].addr = (uint64_t)(uintptr_t)&g_rx_buf[i][0];
+        g_rx_desc[i].addr = paging_ptr_to_phys(&g_rx_buf[i][0]);
         g_rx_desc[i].length = 0u;
         g_rx_desc[i].csum = 0u;
         g_rx_desc[i].status = 0u;
@@ -304,7 +305,7 @@ int e1000_init_pci(uint8_t bus, uint8_t slot, uint8_t func, uint16_t dev_id) {
         return -1;
     }
 
-    g_e1000.mmio = (volatile uint8_t*)(uintptr_t)(uint64_t)(bar0 & 0xFFFFFFF0u);
+    g_e1000.mmio = (volatile uint8_t*)paging_phys_to_ptr((uint64_t)(bar0 & 0xFFFFFFF0u));
     if (!g_e1000.mmio) {
         return -1;
     }

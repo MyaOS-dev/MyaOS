@@ -44,6 +44,10 @@ typedef struct {
     uint64_t efi_reset_system;
     uint64_t efi_get_variable;
     uint64_t efi_set_variable;
+    uint64_t efi_con_in;
+    uint64_t efi_read_key_stroke;
+    uint64_t efi_con_in_ex;
+    uint64_t efi_read_key_stroke_ex;
     uint64_t acpi_rsdp;
     uint64_t efi_block_io;
     uint64_t boot_disk_lba_start;

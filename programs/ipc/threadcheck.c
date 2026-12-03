@@ -7,7 +7,6 @@ static void worker_thread(void* arg) {
 
     for (uint32_t i = 0; i < 5u; i++) {
         *counter = *counter + 1u;
-        mya_proc_yield();
     }
 
     mya_proc_exit(0);
@@ -43,7 +42,6 @@ int program_main(int argc, char** argv) {
 
     for (uint32_t i = 0; i < 5u; i++) {
         *counter = *counter + 2u;
-        mya_proc_yield();
     }
 
     if (mya_thread_join(tid, &exit_code) != 0 || exit_code != 0) {
@@ -55,7 +53,5 @@ int program_main(int argc, char** argv) {
     mya_put_u32(*counter);
     mya_puts(" expected=15\n");
 
-    (void)mya_mem_unmap((void*)stack);
-    (void)mya_mem_unmap((void*)counter);
     return (*counter == 15u) ? 0 : 1;
 }

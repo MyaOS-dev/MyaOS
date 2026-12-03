@@ -261,17 +261,20 @@ static int ntfs_ops_is_dir(void* ctx, const char* path) {
     return entry.is_dir ? 1 : 0;
 }
 
+static int ntfs_writeback_available(const vfs_ntfs_t* mount) {
+    if (!mount || mount->volatile_mode || !mount->disk) {
+        return 0;
+    }
+    return blockio_writeback_available(mount->disk);
+}
+
 static int ntfs_ops_sync(void* ctx) {
     vfs_ntfs_t* mount = (vfs_ntfs_t*)ctx;
 
     if (!mount || !mount->dirty) {
         return 0;
     }
-    if (mount->volatile_mode) {
-        mount->dirty = 0u;
-        return 0;
-    }
-    if (!mount->disk) {
+    if (!ntfs_writeback_available(mount)) {
         return -1;
     }
     if (blockio_writeback_disk(mount->disk) != 0) {
@@ -279,6 +282,10 @@ static int ntfs_ops_sync(void* ctx) {
     }
     mount->dirty = 0u;
     return 0;
+}
+
+static int ntfs_ops_can_persist_write(void* ctx) {
+    return ntfs_writeback_available((const vfs_ntfs_t*)ctx) ? 1 : 0;
 }
 
 static const vfs_ops_t g_ntfs_ops = {
@@ -290,6 +297,7 @@ static const vfs_ops_t g_ntfs_ops = {
     .remove = NULL,
     .is_dir = ntfs_ops_is_dir,
     .sync = ntfs_ops_sync,
+    .can_persist_write = ntfs_ops_can_persist_write,
 };
 
 int vfs_ntfs_mount_disk(vfs_ntfs_t* mount, const blockio_disk_t* disk) {

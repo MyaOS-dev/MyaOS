@@ -121,6 +121,16 @@ static int parse_disk_source(const char* source, uint32_t* out_disk_id) {
     return parse_u32(source + 4, out_disk_id);
 }
 
+static int parse_label_source(const char* source, const char** out_label) {
+    const char* prefix = "label:";
+
+    if (!source || !out_label || !str_starts_with_ci(source, prefix) || !source[6]) {
+        return -1;
+    }
+    *out_label = source + 6;
+    return 0;
+}
+
 static int probe_fat32_disk(const blockio_disk_t* disk) {
     fat32_fs_t fs;
 
@@ -334,6 +344,7 @@ static int mount_myafs(const char* mount_path) {
 static int mount_myafs_disk(uint32_t disk_id, const char* mount_path) {
     const blockio_disk_t* disk = blockio_get_disk(disk_id);
     int slot;
+    uint8_t read_only;
 
     if (!disk) {
         return -1;
@@ -349,12 +360,50 @@ static int mount_myafs_disk(uint32_t disk_id, const char* mount_path) {
         return -1;
     }
 
-    if (vfs_mount(mount_path, "myafs", disk->name, disk_id, (uint8_t)disk->read_only, &g_myafs_mounts[slot], vfs_myafs_ops()) != 0) {
+    read_only = (uint8_t)(disk->read_only ||
+        (disk->backend_kind != BLOCKIO_BACKEND_MEMORY && blockio_writeback_available(disk) == 0));
+    if (vfs_mount(mount_path, "myafs", disk->name, disk_id, read_only, &g_myafs_mounts[slot], vfs_myafs_ops()) != 0) {
         release_myafs_mount_slot(slot);
         return -1;
     }
 
     return 0;
+}
+
+static int find_myafs_label_disk(const char* label, uint32_t* out_disk_id) {
+    uint32_t fallback = MYAOS_INVALID_DISK_ID;
+    uint32_t count;
+
+    if (!label || !label[0] || !out_disk_id) {
+        return -1;
+    }
+
+    count = blockio_disk_count();
+    for (uint32_t i = 0; i < count; i++) {
+        const blockio_disk_t* disk = blockio_get_disk(i);
+        char disk_label[MYAOS_NAME_MAX];
+
+        if (!disk || !probe_myafs_disk(disk) || vfs_myafs_disk_label(disk, disk_label, sizeof(disk_label)) != 0) {
+            continue;
+        }
+        if (!str_eq_ci(disk_label, label)) {
+            continue;
+        }
+
+        if (!disk->read_only && blockio_writeback_available(disk)) {
+            *out_disk_id = i;
+            return 0;
+        }
+        if (fallback == MYAOS_INVALID_DISK_ID) {
+            fallback = i;
+        }
+    }
+
+    if (fallback != MYAOS_INVALID_DISK_ID) {
+        *out_disk_id = fallback;
+        return 0;
+    }
+    return -1;
 }
 
 static int mount_ntfs_disk(uint32_t disk_id, const char* mount_path) {
@@ -428,6 +477,7 @@ int fs_driver_mount_source(const char* source, const char* mount_path, const cha
     uint32_t disk_id = 0;
     const blockio_disk_t* disk;
     char ext_name[MYAOS_NAME_MAX];
+    const char* label = NULL;
 
     if (!source || !mount_path) {
         return -1;
@@ -444,6 +494,16 @@ int fs_driver_mount_source(const char* source, const char* mount_path, const cha
             return -1;
         }
         return mount_myafs(mount_path);
+    }
+
+    if (parse_label_source(source, &label) == 0) {
+        if (fs_name && fs_name[0] && !str_eq_ci(fs_name, "myafs") && !str_eq_ci(fs_name, "auto")) {
+            return -1;
+        }
+        if (find_myafs_label_disk(label, &disk_id) != 0) {
+            return -1;
+        }
+        return mount_myafs_disk(disk_id, mount_path);
     }
 
     if (parse_disk_source(source, &disk_id) != 0) {

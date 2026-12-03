@@ -1,6 +1,7 @@
 #include "net.h"
 #include "device.h"
 #include "netnic.h"
+#include "scheduler.h"
 #include "timer.h"
 #include <stddef.h>
 
@@ -52,7 +53,8 @@
 #define NET_DHCP_MSG_REQUEST 3u
 #define NET_DHCP_MSG_ACK 5u
 #define NET_DHCP_WAIT_POLLS 120000u
-#define NET_TCP_CONNECT_WAIT_POLLS 120000u
+/* Keep connect wait bounded to about a minute on default timer settings. */
+#define NET_TCP_CONNECT_TIMEOUT_TICKS 15000u
 
 #define NET_DEFAULT_SRC_IP 0x0A00020Fu
 #define NET_DEFAULT_GATEWAY_IP 0x0A000202u
@@ -114,7 +116,8 @@ typedef struct {
     uint8_t tcp_ooo_reserved0;
     uint16_t tcp_ooo_len;
     uint32_t tcp_ooo_seq;
-    uint8_t tcp_ooo_data[NET_TCP_TX_MAX_PAYLOAD];
+    /* Out-of-order RX data must match RX-side capacity, not TX segment cap. */
+    uint8_t tcp_ooo_data[NET_TCP_RX_CAPACITY];
     uint16_t tcp_nagle_len;
     uint16_t tcp_nagle_reserved1;
     uint64_t tcp_nagle_deadline;
@@ -239,10 +242,6 @@ static int mem_eq(const void* a, const void* b, size_t size) {
         }
     }
     return 1;
-}
-
-static void cpu_relax(void) {
-    __asm__ __volatile__("pause");
 }
 
 static uint32_t min_u32(uint32_t a, uint32_t b) {
@@ -1063,7 +1062,7 @@ static int arp_resolve(uint32_t ip, uint8_t out_mac[6]) {
         if ((i & 255u) == 255u) {
             (void)arp_send_request(ip);
         }
-        cpu_relax();
+        scheduler_yield_current();
     }
 
     return -1;
@@ -1757,7 +1756,7 @@ static int dhcp_wait_message(uint32_t xid, uint8_t wanted_msg, net_dhcp_offer_t*
                 net_handle_frame(frame, frame_len);
             }
         }
-        cpu_relax();
+        scheduler_yield_current();
     }
 
     return -1;
@@ -2042,7 +2041,7 @@ static void handle_tcp_ipv4(uint32_t src_ip, uint32_t dst_ip, const uint8_t* tcp
                 }
                 (void)tcp_send_segment(sock, 0x10u, NULL, 0u);
             } else if (tcp_seq_ge(seq, sock->tcp_rx_next + 1u)) {
-                uint16_t save_len = min_u32(payload_len, NET_TCP_TX_MAX_PAYLOAD);
+                uint16_t save_len = (uint16_t)min_u32(payload_len, (uint32_t)sizeof(sock->tcp_ooo_data));
                 if (!sock->tcp_ooo_valid || tcp_seq_lt(seq, sock->tcp_ooo_seq) || seq == sock->tcp_ooo_seq) {
                     if (save_len > 0u) {
                         mem_copy(sock->tcp_ooo_data, payload, save_len);
@@ -2419,6 +2418,7 @@ int net_socket_connect(int32_t owner_pid, int32_t fd, uint16_t dst_port) {
 int net_socket_connect4(int32_t owner_pid, int32_t fd, uint32_t dst_ip, uint16_t dst_port) {
     net_socket_t* client;
     uint16_t original_local_port;
+    uint64_t wait_start;
 
     net_poll_rx(16u);
 
@@ -2497,7 +2497,8 @@ int net_socket_connect4(int32_t owner_pid, int32_t fd, uint32_t dst_ip, uint16_t
         return -1;
     }
 
-    for (uint32_t i = 0; i < NET_TCP_CONNECT_WAIT_POLLS; i++) {
+    wait_start = timer_ticks();
+    for (;;) {
         net_poll_rx(16u);
 
         if (!socket_slot_valid((uint32_t)(fd - 1))) {
@@ -2507,8 +2508,14 @@ int net_socket_connect4(int32_t owner_pid, int32_t fd, uint32_t dst_ip, uint16_t
         if (client->state == NET_TCP_STATE_ESTABLISHED) {
             return 0;
         }
+        if (client->state == NET_TCP_STATE_CLOSED) {
+            break;
+        }
+        if ((uint64_t)(timer_ticks() - wait_start) >= NET_TCP_CONNECT_TIMEOUT_TICKS) {
+            break;
+        }
 
-        cpu_relax();
+        scheduler_yield_current();
     }
 
     client->state = NET_TCP_STATE_CLOSED;
@@ -2925,7 +2932,7 @@ int net_ping4(uint32_t dst_ip, uint16_t ident, uint16_t seq, uint32_t timeout_po
             g_ping_wait.active = 0u;
             return 0;
         }
-        cpu_relax();
+        scheduler_yield_current();
     }
 
     g_ping_wait.active = 0u;

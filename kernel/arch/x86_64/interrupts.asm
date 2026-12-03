@@ -1,6 +1,7 @@
 BITS 64
 
 GLOBAL isr_stub_table
+GLOBAL scheduler_restore_and_enter
 EXTERN interrupt_dispatch
 
 SECTION .text
@@ -78,6 +79,30 @@ isr_common_stub:
 
     add rsp, 16
     iretq
+
+scheduler_restore_and_enter:
+    mov rsp, rdi
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    add rsp, 16
+    iretq
+.hang:
+    cli
+    hlt
+    jmp .hang
 
 SECTION .data
 align 8

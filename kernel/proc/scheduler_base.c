@@ -5,16 +5,40 @@ sched_pipe_t g_pipes[SCHED_MAX_PIPES];
 sched_user_t g_users[SCHED_MAX_USERS];
 sched_shm_t g_shm[SCHED_MAX_SHM_SEGMENTS];
 uint32_t g_proc_count;
-uint32_t g_current_slot = SCHED_INVALID_SLOT;
+uint32_t g_current_slots[SCHED_MAX_CPUS];
 uint32_t g_next_pid = 1;
 uint32_t g_slice_ticks = 1;
-uint64_t g_last_switch_tick;
+uint64_t g_last_switch_ticks[SCHED_MAX_CPUS];
 uint8_t g_started;
 uint16_t g_kernel_cs;
 uint16_t g_kernel_ss;
 uint16_t g_user_cs;
 uint16_t g_user_ss;
-volatile resched_mode_t g_resched_mode;
+volatile resched_mode_t g_resched_modes[SCHED_MAX_CPUS];
+
+uint32_t scheduler_cpu_index(void) {
+   uint32_t cpu_index = 0u;
+
+   if (apic_is_enabled()) {
+       cpu_index = apic_current_cpu_index();
+   }
+   if (cpu_index >= SCHED_MAX_CPUS) {
+       cpu_index = 0u;
+   }
+   return cpu_index;
+}
+
+uint32_t scheduler_current_slot_index(void) {
+   return g_current_slots[scheduler_cpu_index()];
+}
+
+volatile resched_mode_t* scheduler_current_resched_ptr(void) {
+   return &g_resched_modes[scheduler_cpu_index()];
+}
+
+uint64_t* scheduler_current_last_switch_ptr(void) {
+   return &g_last_switch_ticks[scheduler_cpu_index()];
+}
 
 uint64_t read_rflags(void) {
   uint64_t rflags;
@@ -274,10 +298,12 @@ uint64_t proc_user_mapped_bytes(const sched_proc_t* proc) {
 }
 
 sched_proc_t* current_proc(void) {
-   if (g_current_slot >= SCHED_MAX_PROCS || !g_procs[g_current_slot].used) {
+   uint32_t slot = scheduler_current_slot_index();
+
+   if (slot >= SCHED_MAX_PROCS || !g_procs[slot].used) {
        return NULL;
    }
-   return &g_procs[g_current_slot];
+   return &g_procs[slot];
 }
 
 sched_proc_t* find_proc_by_pid(int32_t pid) {
@@ -446,7 +472,7 @@ int ensure_file_capacity(proc_file_handle_t* handle, uint32_t need) {
        return -1;
    }
    if (handle->data && handle->size > 0u) {
-       mem_copy(new_data, handle->data, handle->size);
+       mem_copy(new_data, handle->data, (uint32_t)handle->size);
    }
    if (handle->data) {
        kfree(handle->data);
@@ -470,19 +496,20 @@ int clone_proc_file_handle(proc_file_handle_t* dst, const proc_file_handle_t* sr
    dst->writable = src->writable;
    dst->append = src->append;
    dst->dirty = src->dirty;
+   dst->streaming = src->streaming;
    dst->size = src->size;
    dst->capacity = src->capacity;
    dst->offset = src->offset;
    str_copy(dst->abs_path, src->abs_path, sizeof(dst->abs_path));
 
-   if (dst->capacity > 0u) {
+   if (!dst->streaming && dst->capacity > 0u) {
        dst->data = (uint8_t*)kmalloc(dst->capacity);
        if (!dst->data) {
            mem_zero(dst, sizeof(*dst));
            return -1;
        }
        if (src->size > 0u && src->data) {
-           mem_copy(dst->data, src->data, src->size);
+           mem_copy(dst->data, src->data, (uint32_t)src->size);
        }
    }
    return 0;
@@ -503,7 +530,11 @@ int close_proc_file_handle(sched_proc_t* proc, int fd) {
    }
 
    if (handle->dirty && handle->writable) {
-       rc = vfs_write_file("/", handle->abs_path, handle->data, handle->size);
+       if (handle->streaming) {
+           rc = vfs_sync_path("/", handle->abs_path);
+       } else {
+           rc = vfs_write_file("/", handle->abs_path, handle->data, (uint32_t)handle->size);
+       }
    }
    if (handle->data) {
        kfree(handle->data);
@@ -549,8 +580,27 @@ proc_file_handle_t* proc_file_handle_for_fd(sched_proc_t* proc, int32_t fd, uint
    return handle;
 }
 
-int slot_is_runnable(uint32_t slot) {
-   return slot < SCHED_MAX_PROCS && g_procs[slot].used && g_procs[slot].state == MYAOS_PROC_READY;
+uint8_t proc_can_run_on_cpu(const sched_proc_t* proc, uint32_t cpu_index) {
+   if (!proc) {
+       return 0u;
+   }
+   if (cpu_index >= SCHED_MAX_CPUS) {
+       cpu_index = 0u;
+   }
+   if (proc->cpu_affinity == SCHED_CPU_ANY) {
+       return 1u;
+   }
+   return proc->cpu_affinity == (uint8_t)cpu_index ? 1u : 0u;
+}
+
+int slot_is_runnable_on_cpu(uint32_t slot, uint32_t cpu_index) {
+   if (slot >= SCHED_MAX_PROCS) {
+       return 0;
+   }
+   if (!g_procs[slot].used || g_procs[slot].exited || g_procs[slot].state != MYAOS_PROC_READY) {
+       return 0;
+   }
+   return proc_can_run_on_cpu(&g_procs[slot], cpu_index) ? 1 : 0;
 }
 
 uint8_t sanitize_priority(uint8_t priority) {
@@ -571,16 +621,16 @@ uint8_t priority_budget(uint8_t priority) {
    return SCHED_PRIO_BUDGET_LOW;
 }
 
-void replenish_ready_budgets(void) {
+void replenish_ready_budgets(uint32_t cpu_index) {
    for (uint32_t i = 0; i < SCHED_MAX_PROCS; i++) {
-       if (!slot_is_runnable(i)) {
+       if (!slot_is_runnable_on_cpu(i, cpu_index)) {
            continue;
        }
        g_procs[i].sched_budget = priority_budget(g_procs[i].priority);
    }
 }
 
-uint32_t find_next_ready_with_budget(uint32_t from) {
+uint32_t find_next_ready_with_budget(uint32_t from, uint32_t cpu_index) {
    uint32_t best_slot = SCHED_INVALID_SLOT;
    uint8_t best_priority = 0;
 
@@ -592,7 +642,7 @@ uint32_t find_next_ready_with_budget(uint32_t from) {
        uint32_t slot = (from + step) % SCHED_MAX_PROCS;
        uint8_t priority;
 
-       if (!slot_is_runnable(slot)) {
+       if (!slot_is_runnable_on_cpu(slot, cpu_index)) {
            continue;
        }
        if (g_procs[slot].sched_budget == 0u) {
@@ -609,28 +659,67 @@ uint32_t find_next_ready_with_budget(uint32_t from) {
    return best_slot;
 }
 
-uint32_t find_next_ready(uint32_t from) {
-   uint32_t slot = find_next_ready_with_budget(from);
+uint32_t find_next_ready_with_budget_group(uint32_t from, uint32_t cpu_index, uint32_t thread_group) {
+   uint32_t best_slot = SCHED_INVALID_SLOT;
+   uint8_t best_priority = 0;
+
+   if (g_proc_count == 0 || thread_group == 0u) {
+       return SCHED_INVALID_SLOT;
+   }
+
+   for (uint32_t step = 1; step <= SCHED_MAX_PROCS; step++) {
+       uint32_t slot = (from + step) % SCHED_MAX_PROCS;
+       uint32_t slot_group;
+       uint8_t priority;
+
+       if (!slot_is_runnable_on_cpu(slot, cpu_index)) {
+           continue;
+       }
+       slot_group = g_procs[slot].thread_group ? g_procs[slot].thread_group : g_procs[slot].pid;
+       if (slot_group != thread_group) {
+           continue;
+       }
+       if (g_procs[slot].sched_budget == 0u) {
+           continue;
+       }
+
+       priority = sanitize_priority(g_procs[slot].priority);
+       if (best_slot == SCHED_INVALID_SLOT || priority > best_priority) {
+           best_slot = slot;
+           best_priority = priority;
+       }
+   }
+
+   return best_slot;
+}
+
+uint32_t find_next_ready(uint32_t from, uint32_t cpu_index) {
+   uint32_t slot = find_next_ready_with_budget(from, cpu_index);
 
    if (slot != SCHED_INVALID_SLOT) {
        return slot;
    }
 
-   replenish_ready_budgets();
-   return find_next_ready_with_budget(from);
+   replenish_ready_budgets(cpu_index);
+   return find_next_ready_with_budget(from, cpu_index);
 }
 
-uint32_t first_ready_slot(void) {
-   return find_next_ready(SCHED_MAX_PROCS - 1u);
+uint32_t first_ready_slot(uint32_t cpu_index) {
+   return find_next_ready(SCHED_MAX_PROCS - 1u, cpu_index);
 }
 
 void load_proc_fs_base(const sched_proc_t* proc) {
    uint64_t fs_base = 0u;
+   uint64_t gs_base = 0u;
 
-   if (proc && proc->used && proc->user_mode && proc->linux_compat) {
+   if (proc && proc->used && proc->user_mode) {
        fs_base = proc->user_fs_base;
    }
+   if (proc && proc->used && proc->user_mode) {
+       gs_base = proc->user_gs_base;
+   }
    write_msr(IA32_FS_BASE_MSR, fs_base);
+   write_msr(IA32_GS_BASE_MSR, gs_base);
 }
 
 void clear_user_meta(sched_proc_t* proc) {
@@ -655,6 +744,7 @@ void clear_user_meta(sched_proc_t* proc) {
    proc->user_region_end = 0u;
    proc->user_mmap_next = 0u;
    proc->user_fs_base = 0u;
+   proc->user_gs_base = 0u;
    proc->linux_brk_base = 0u;
    proc->linux_brk_current = 0u;
    proc->linux_brk_limit = 0u;

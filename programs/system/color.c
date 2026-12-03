@@ -1,6 +1,6 @@
 #include "../lib/myaos.h"
 #include <stdint.h>
-
+/*I loved it in windows before I switched to linux, I was just some kid who did color 2 and dir /s... fun times it was*/
 typedef struct {
     uint8_t use_default;
     uint8_t bright;

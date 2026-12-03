@@ -37,6 +37,7 @@ int scheduler_thread_create_current(uint64_t entry, uint64_t arg, uint64_t stack
         ) != 0) {
         return -1;
     }
+    g_procs[slot].state = MYAOS_PROC_BLOCKED;
 
     thread = &g_procs[slot];
     if (thread->argv_block) {
@@ -48,6 +49,7 @@ int scheduler_thread_create_current(uint64_t entry, uint64_t arg, uint64_t stack
 
     thread->entry = NULL;
     thread->thread_mode = 1u;
+    thread->cpu_affinity = parent->cpu_affinity;
     thread->linux_compat = parent->linux_compat;
     thread->thread_group = parent->thread_group ? parent->thread_group : parent->pid;
     thread->thread_arg = arg;
@@ -65,6 +67,7 @@ int scheduler_thread_create_current(uint64_t entry, uint64_t arg, uint64_t stack
     thread->user_region_end = parent->user_region_end;
     thread->user_mmap_next = parent->user_mmap_next;
     thread->user_fs_base = parent->user_fs_base;
+    thread->user_gs_base = parent->user_gs_base;
     thread->linux_brk_base = parent->linux_brk_base;
     thread->linux_brk_current = parent->linux_brk_current;
     thread->linux_brk_limit = parent->linux_brk_limit;
@@ -87,6 +90,7 @@ int scheduler_thread_create_current(uint64_t entry, uint64_t arg, uint64_t stack
         release_proc_slot(thread);
         return -1;
     }
+    thread->state = MYAOS_PROC_READY;
 
     if (out_tid) {
         *out_tid = (int32_t)thread->pid;
@@ -179,6 +183,7 @@ int scheduler_linux_clone_current(
         ) != 0) {
         return -1;
     }
+    g_procs[slot].state = MYAOS_PROC_BLOCKED;
 
     thread = &g_procs[slot];
     if (thread->argv_block) {
@@ -190,6 +195,7 @@ int scheduler_linux_clone_current(
 
     thread->entry = NULL;
     thread->thread_mode = thread_style ? 1u : 0u;
+    thread->cpu_affinity = parent->cpu_affinity;
     thread->linux_compat = 1u;
     thread->thread_group = thread_style ? (parent->thread_group ? parent->thread_group : parent->pid) : thread->pid;
     thread->thread_arg = 0u;
@@ -209,6 +215,7 @@ int scheduler_linux_clone_current(
     thread->user_region_end = parent->user_region_end;
     thread->user_mmap_next = parent->user_mmap_next;
     thread->user_fs_base = ((flags & LINUX_CLONE_SETTLS) != 0u) ? tls : parent->user_fs_base;
+    thread->user_gs_base = parent->user_gs_base;
     thread->linux_brk_base = parent->linux_brk_base;
     thread->linux_brk_current = parent->linux_brk_current;
     thread->linux_brk_limit = parent->linux_brk_limit;
@@ -257,9 +264,10 @@ int scheduler_linux_clone_current(
         parent->wait_notify_out_ptr = NULL;
         parent->wait_notify_deadline = 0u;
         parent->wait_vfork = 1u;
-        g_resched_mode = RESCHED_SAVE;
+        *scheduler_current_resched_ptr() = RESCHED_SAVE;
     }
 
+    thread->state = MYAOS_PROC_READY;
     *out_tid = tid;
     return 0;
 }
@@ -357,4 +365,3 @@ int scheduler_get_limits_current(myaos_proc_limits_t* out) {
     out->vm_limit_bytes = proc->vm_limit_bytes;
     return 0;
 }
-

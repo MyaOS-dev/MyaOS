@@ -1,6 +1,6 @@
 # Official Syscall Catalog (v1.x)
 
-Last updated: 2026-04-11
+Last updated: 2026-10-13
 
 Source of truth for syscall numbers: `include/myaos/syscall.h`.
 
@@ -123,4 +123,13 @@ Status legend:
 - `118` `MYAOS_SYS_INPUT_WAIT`
 - `119` `MYAOS_SYS_EVENT_POLL`
 - `120` `MYAOS_SYS_MOD_LOAD_FILE`
+- `124` `MYAOS_SYS_THREAD_SET_GS`
+- `125` `MYAOS_SYS_MEM_MAP_EX`
+- `126` `MYAOS_SYS_MEM_PROTECT`
+- `127` `MYAOS_SYS_MEM_QUERY`
+- `128` `MYAOS_SYS_THREAD_SET_FS`
+- `129` `MYAOS_SYS_RANDOM`
+- `130` `MYAOS_SYS_WAIT_ADDRESS`
+- `131` `MYAOS_SYS_WAKE_ADDRESS`
 
+Numbers `1` through `124` are guarded by `tests/abi/syscalls-v1.17.lock`. New versioned request structures start with `size`, `version` and reserved fields; callers must zero reserved fields.

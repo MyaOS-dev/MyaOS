@@ -1,5 +1,5 @@
 #include "../lib/myaos.h"
-
+/*дlike idk what can you do with this*/ /*<- that comment was written then tty didn't exist in MyaOS*/
 int program_main(int argc, char** argv) {
     uint64_t ticks = 1;
 

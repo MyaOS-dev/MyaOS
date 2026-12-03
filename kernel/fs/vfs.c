@@ -98,7 +98,21 @@ static int str_eq_ci(const char* a, const char* b) {
     return a[i] == b[i];
 }
 
-static int path_has_suffix(const char* path, const char* suffix) {
+static int path_starts_with(const char* path, const char* prefix) {
+    size_t i = 0;
+    if (!path || !prefix) {
+        return 0;
+    }
+    while (prefix[i]) {
+        if (path[i] != prefix[i]) {
+            return 0;
+        }
+        i++;
+    }
+    return 1;
+}
+
+static int path_has_suffix_ci(const char* path, const char* suffix) {
     size_t path_len = str_len(path);
     size_t suffix_len = str_len(suffix);
 
@@ -106,7 +120,15 @@ static int path_has_suffix(const char* path, const char* suffix) {
         return 0;
     }
     for (size_t i = 0; i < suffix_len; i++) {
-        if (path[path_len - suffix_len + i] != suffix[i]) {
+        char a = path[path_len - suffix_len + i];
+        char b = suffix[i];
+        if (a >= 'A' && a <= 'Z') {
+            a = (char)(a - 'A' + 'a');
+        }
+        if (b >= 'A' && b <= 'Z') {
+            b = (char)(b - 'A' + 'a');
+        }
+        if (a != b) {
             return 0;
         }
     }
@@ -117,7 +139,10 @@ static uint16_t default_mode_for_path(const char* abs_path, uint8_t is_dir) {
     if (is_dir) {
         return 0755u;
     }
-    if (path_has_suffix(abs_path, ".elf")) {
+    if (path_starts_with(abs_path, "/bin/") || path_starts_with(abs_path, "/boot/bin/")) {
+        return 0755u;
+    }
+    if (path_has_suffix_ci(abs_path, ".elf")) {
         return 0755u;
     }
     return 0644u;
@@ -406,6 +431,20 @@ static const vfs_mount_t* resolve_mount(const char* abs_path) {
     return best;
 }
 
+static int mount_persistent_write_ready(const vfs_mount_t* mount) {
+    int rc;
+
+    if (!mount || mount->read_only) {
+        return 0;
+    }
+    if (!mount->ops || !mount->ops->can_persist_write) {
+        return 1;
+    }
+
+    rc = mount->ops->can_persist_write(mount->ctx);
+    return rc > 0 ? 1 : 0;
+}
+
 static int make_relative_path(const vfs_mount_t* mount, const char* abs_path, char* out_path, size_t out_size) {
     size_t mount_len;
 
@@ -645,6 +684,7 @@ int vfs_write_file(const char* cwd, const char* path, const uint8_t* data, uint3
     char abs_path[MYAOS_PATH_MAX];
     char rel_path[MYAOS_PATH_MAX];
     const vfs_mount_t* mount;
+    int sync_rc = 0;
 
     if (vfs_resolve_cwd(cwd, path, abs_path, sizeof(abs_path)) != 0) {
         return -1;
@@ -657,6 +697,9 @@ int vfs_write_file(const char* cwd, const char* path, const uint8_t* data, uint3
     if (!mount || !mount->ops || !mount->ops->write_file || mount->read_only) {
         return -1;
     }
+    if (!mount_persistent_write_ready(mount)) {
+        return -1;
+    }
     if (make_relative_path(mount, abs_path, rel_path, sizeof(rel_path)) != 0) {
         return -1;
     }
@@ -664,13 +707,188 @@ int vfs_write_file(const char* cwd, const char* path, const uint8_t* data, uint3
         return -1;
     }
     if (mount->ops->sync) {
-        (void)mount->ops->sync(mount->ctx);
+        sync_rc = mount->ops->sync(mount->ctx);
     }
     cache_invalidate(abs_path);
+    if (sync_rc != 0) {
+        return -1;
+    }
     if (size <= VFS_CACHE_DATA_MAX) {
         cache_store(abs_path, data, size);
     }
     return 0;
+}
+
+int vfs_file_size(const char* cwd, const char* path, uint64_t* out_size) {
+    char abs_path[MYAOS_PATH_MAX];
+    char rel_path[MYAOS_PATH_MAX];
+    const vfs_mount_t* mount;
+
+    if (!out_size) {
+        return -1;
+    }
+    *out_size = 0u;
+    if (vfs_resolve_cwd(cwd, path, abs_path, sizeof(abs_path)) != 0) {
+        return -1;
+    }
+    if (acl_check(abs_path, VFS_PERM_R, 0u, 0u) != 0) {
+        return -1;
+    }
+    mount = resolve_mount(abs_path);
+    if (!mount || !mount->ops || !mount->ops->file_size) {
+        return -1;
+    }
+    if (make_relative_path(mount, abs_path, rel_path, sizeof(rel_path)) != 0) {
+        return -1;
+    }
+    return mount->ops->file_size(mount->ctx, rel_path, out_size);
+}
+
+int vfs_read_at(
+    const char* cwd,
+    const char* path,
+    uint64_t offset,
+    uint8_t* out_buf,
+    uint32_t out_buf_size,
+    uint32_t* out_read
+) {
+    char abs_path[MYAOS_PATH_MAX];
+    char rel_path[MYAOS_PATH_MAX];
+    const vfs_mount_t* mount;
+
+    if (!out_read || (out_buf_size != 0u && !out_buf)) {
+        return -1;
+    }
+    *out_read = 0u;
+    if (vfs_resolve_cwd(cwd, path, abs_path, sizeof(abs_path)) != 0) {
+        return -1;
+    }
+    if (acl_check(abs_path, VFS_PERM_R, 0u, 0u) != 0) {
+        return -1;
+    }
+    if (offset == 0u && cache_read(abs_path, out_buf, out_buf_size, out_read) == 0) {
+        return 0;
+    }
+
+    mount = resolve_mount(abs_path);
+    if (!mount || !mount->ops) {
+        return -1;
+    }
+    if (make_relative_path(mount, abs_path, rel_path, sizeof(rel_path)) != 0) {
+        return -1;
+    }
+    if (mount->ops->read_at) {
+        return mount->ops->read_at(mount->ctx, rel_path, offset, out_buf, out_buf_size, out_read);
+    }
+    if (offset == 0u && mount->ops->read_file) {
+        return mount->ops->read_file(mount->ctx, rel_path, out_buf, out_buf_size, out_read);
+    }
+    return -1;
+}
+
+int vfs_write_at(
+    const char* cwd,
+    const char* path,
+    uint64_t offset,
+    const uint8_t* data,
+    uint32_t size,
+    uint32_t* out_written
+) {
+    char abs_path[MYAOS_PATH_MAX];
+    char rel_path[MYAOS_PATH_MAX];
+    const vfs_mount_t* mount;
+
+    if (out_written) {
+        *out_written = 0u;
+    }
+    if (size != 0u && !data) {
+        return -1;
+    }
+    if (vfs_resolve_cwd(cwd, path, abs_path, sizeof(abs_path)) != 0) {
+        return -1;
+    }
+    (void)acl_ensure(abs_path, 0u, 1u);
+    if (acl_check(abs_path, VFS_PERM_W, 0u, 1u) != 0) {
+        return -1;
+    }
+    mount = resolve_mount(abs_path);
+    if (!mount || !mount->ops || !mount->ops->write_at || mount->read_only) {
+        return -1;
+    }
+    if (!mount_persistent_write_ready(mount)) {
+        return -1;
+    }
+    if (make_relative_path(mount, abs_path, rel_path, sizeof(rel_path)) != 0) {
+        return -1;
+    }
+    if (mount->ops->write_at(mount->ctx, rel_path, offset, data, size, out_written) != 0) {
+        return -1;
+    }
+    cache_invalidate(abs_path);
+    return 0;
+}
+
+int vfs_truncate(const char* cwd, const char* path, uint64_t size) {
+    char abs_path[MYAOS_PATH_MAX];
+    char rel_path[MYAOS_PATH_MAX];
+    const vfs_mount_t* mount;
+
+    if (vfs_resolve_cwd(cwd, path, abs_path, sizeof(abs_path)) != 0) {
+        return -1;
+    }
+    (void)acl_ensure(abs_path, 0u, 1u);
+    if (acl_check(abs_path, VFS_PERM_W, 0u, 1u) != 0) {
+        return -1;
+    }
+    mount = resolve_mount(abs_path);
+    if (!mount || !mount->ops || mount->read_only) {
+        return -1;
+    }
+    if (!mount_persistent_write_ready(mount)) {
+        return -1;
+    }
+    if (make_relative_path(mount, abs_path, rel_path, sizeof(rel_path)) != 0) {
+        return -1;
+    }
+    if (mount->ops->truncate) {
+        if (mount->ops->truncate(mount->ctx, rel_path, size) != 0) {
+            return -1;
+        }
+    } else {
+        static const uint8_t empty = 0u;
+        if (size != 0u || !mount->ops->write_file ||
+            mount->ops->write_file(mount->ctx, rel_path, &empty, 0u) != 0) {
+            return -1;
+        }
+    }
+    cache_invalidate(abs_path);
+    return mount->ops->sync ? mount->ops->sync(mount->ctx) : 0;
+}
+
+int vfs_sync_path(const char* cwd, const char* path) {
+    char abs_path[MYAOS_PATH_MAX];
+    const vfs_mount_t* mount;
+
+    if (vfs_resolve_cwd(cwd, path, abs_path, sizeof(abs_path)) != 0) {
+        return -1;
+    }
+    mount = resolve_mount(abs_path);
+    if (!mount || !mount->ops) {
+        return -1;
+    }
+    return mount->ops->sync ? mount->ops->sync(mount->ctx) : 0;
+}
+
+int vfs_supports_range_io(const char* cwd, const char* path) {
+    char abs_path[MYAOS_PATH_MAX];
+    const vfs_mount_t* mount;
+
+    if (vfs_resolve_cwd(cwd, path, abs_path, sizeof(abs_path)) != 0) {
+        return 0;
+    }
+    mount = resolve_mount(abs_path);
+    return (mount && mount->ops && mount->ops->file_size && mount->ops->read_at && mount->ops->write_at &&
+            mount->ops->truncate) ? 1 : 0;
 }
 
 int vfs_mkdir(const char* cwd, const char* path) {
@@ -689,14 +907,17 @@ int vfs_mkdir(const char* cwd, const char* path) {
     if (!mount || !mount->ops || !mount->ops->mkdir || mount->read_only) {
         return -1;
     }
+    if (!mount_persistent_write_ready(mount)) {
+        return -1;
+    }
     if (make_relative_path(mount, abs_path, rel_path, sizeof(rel_path)) != 0) {
         return -1;
     }
     if (mount->ops->mkdir(mount->ctx, rel_path) != 0) {
         return -1;
     }
-    if (mount->ops->sync) {
-        (void)mount->ops->sync(mount->ctx);
+    if (mount->ops->sync && mount->ops->sync(mount->ctx) != 0) {
+        return -1;
     }
     return 0;
 }
@@ -705,6 +926,7 @@ int vfs_touch(const char* cwd, const char* path) {
     char abs_path[MYAOS_PATH_MAX];
     char rel_path[MYAOS_PATH_MAX];
     const vfs_mount_t* mount;
+    int sync_rc = 0;
 
     if (vfs_resolve_cwd(cwd, path, abs_path, sizeof(abs_path)) != 0) {
         return -1;
@@ -717,6 +939,9 @@ int vfs_touch(const char* cwd, const char* path) {
     if (!mount || !mount->ops || !mount->ops->touch || mount->read_only) {
         return -1;
     }
+    if (!mount_persistent_write_ready(mount)) {
+        return -1;
+    }
     if (make_relative_path(mount, abs_path, rel_path, sizeof(rel_path)) != 0) {
         return -1;
     }
@@ -724,9 +949,12 @@ int vfs_touch(const char* cwd, const char* path) {
         return -1;
     }
     if (mount->ops->sync) {
-        (void)mount->ops->sync(mount->ctx);
+        sync_rc = mount->ops->sync(mount->ctx);
     }
     cache_invalidate(abs_path);
+    if (sync_rc != 0) {
+        return -1;
+    }
     return 0;
 }
 
@@ -734,6 +962,7 @@ int vfs_remove(const char* cwd, const char* path) {
     char abs_path[MYAOS_PATH_MAX];
     char rel_path[MYAOS_PATH_MAX];
     const vfs_mount_t* mount;
+    int sync_rc = 0;
 
     if (vfs_resolve_cwd(cwd, path, abs_path, sizeof(abs_path)) != 0) {
         return -1;
@@ -755,6 +984,9 @@ int vfs_remove(const char* cwd, const char* path) {
     if (!mount || !mount->ops || !mount->ops->remove || mount->read_only) {
         return -1;
     }
+    if (!mount_persistent_write_ready(mount)) {
+        return -1;
+    }
     if (make_relative_path(mount, abs_path, rel_path, sizeof(rel_path)) != 0) {
         return -1;
     }
@@ -762,9 +994,12 @@ int vfs_remove(const char* cwd, const char* path) {
         return -1;
     }
     if (mount->ops->sync) {
-        (void)mount->ops->sync(mount->ctx);
+        sync_rc = mount->ops->sync(mount->ctx);
     }
     cache_invalidate(abs_path);
+    if (sync_rc != 0) {
+        return -1;
+    }
     acl_remove(abs_path);
     return 0;
 }
@@ -797,32 +1032,68 @@ int vfs_is_dir(const char* cwd, const char* path) {
     return mount->ops->is_dir(mount->ctx, rel_path);
 }
 
+static int split_parent_and_name(const char* abs_path, char* out_parent, size_t parent_size, char* out_name, size_t name_size) {
+    size_t len;
+    size_t cut;
+
+    if (!abs_path || abs_path[0] != '/' || !out_parent || !out_name || parent_size < 2u || name_size == 0u) {
+        return -1;
+    }
+    if (str_eq(abs_path, "/")) {
+        return -1;
+    }
+
+    len = str_len(abs_path);
+    cut = len;
+    while (cut > 0u && abs_path[cut - 1u] != '/') {
+        cut--;
+    }
+    if (cut == 0u || cut >= len) {
+        return -1;
+    }
+
+    if (cut == 1u) {
+        str_copy(out_parent, "/", parent_size);
+    } else if (copy_prefix(out_parent, abs_path, 0u, cut - 1u, parent_size) != 0) {
+        return -1;
+    }
+    if (copy_prefix(out_name, abs_path, cut, len, name_size) != 0 || out_name[0] == '\0') {
+        return -1;
+    }
+    return 0;
+}
+
+static int vfs_path_is_file(const char* abs_path) {
+    myaos_dirent_t entries[256];
+    char parent[MYAOS_PATH_MAX];
+    char name[MYAOS_NAME_MAX];
+    size_t count = 0u;
+
+    if (split_parent_and_name(abs_path, parent, sizeof(parent), name, sizeof(name)) != 0) {
+        return 0;
+    }
+    if (vfs_list("/", parent, entries, 256u, &count) != 0) {
+        return 0;
+    }
+    for (size_t i = 0u; i < count; i++) {
+        if (entries[i].type == MYAOS_NODE_FILE && str_eq(entries[i].name, name)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int vfs_can_exec(const char* cwd, const char* path) {
     char abs_path[MYAOS_PATH_MAX];
-    vfs_acl_t* acl;
-    uint8_t hdr[4];
-    uint32_t got = 0u;
 
     if (vfs_resolve_cwd(cwd, path, abs_path, sizeof(abs_path)) != 0) {
         return -1;
     }
-
-    acl = acl_find(abs_path);
-    if (acl) {
-        return acl_check(abs_path, VFS_PERM_X, 0u, 0u);
-    }
-
     if (vfs_is_dir("/", abs_path) > 0) {
         return -1;
     }
-    if (path_has_suffix(abs_path, ".elf")) {
-        return 0;
-    }
-
-    if (vfs_read_file("/", abs_path, hdr, sizeof(hdr), &got) == 0 &&
-        got >= sizeof(hdr) &&
-        hdr[0] == 0x7Fu && hdr[1] == 'E' && hdr[2] == 'L' && hdr[3] == 'F') {
-        return 0;
+    if (!vfs_path_is_file(abs_path)) {
+        return -1;
     }
 
     return acl_check(abs_path, VFS_PERM_X, 0u, 0u);

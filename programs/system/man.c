@@ -7,7 +7,7 @@ typedef struct {
     const char* text;
 } man_page_t;
 
-static const man_page_t g_pages[] = {
+static const man_page_t g_pages[] = { //OMFG rootadmin hardcoded it
     {
         "pkg",
         "NAME\n"
@@ -20,8 +20,9 @@ static const man_page_t g_pages[] = {
         "  pkg avail [index]\n"
         "  pkg install-from <name> [index]\n"
         "  pkg upgrade [index]\n"
+        "  pkg update [index] (alias)\n"
         "  pkg downgrade <name> <version> [index]\n"
-        "  pkg dry-run <install|install-from|upgrade|downgrade|remove> ...\n"
+        "  pkg dry-run <install|install-from|upgrade|update|downgrade|remove> ...\n"
         "  pkg remove <name>\n"
         "  pkg search <pattern> [index]\n\n"
         "EXAMPLES\n"
@@ -66,11 +67,21 @@ static const man_page_t g_pages[] = {
         "  pathinfo /bin/pkg.elf\n"
     },
     {
-        "msh",
+        "sh",
         "NAME\n"
-        "  msh - userspace shell\n\n"
+        "  sh - userspace shell\n\n"
         "SYNOPSIS\n"
-        "  msh\n"
+        "  sh\n"
+    },
+    {
+        "uptime",
+        "NAME\n"
+        "  uptime - show system uptime\n\n"
+        "SYNOPSIS\n"
+        "  uptime [--ticks|--seconds]\n\n"
+        "EXAMPLES\n"
+        "  uptime\n"
+        "  uptime --seconds\n"
     },
 };
 
@@ -134,7 +145,7 @@ static int build_manifest_path(const char* base, const char* topic, char* out, u
 
 static void print_topic_list(void) {
     mya_putln("usage: man <topic>");
-    mya_putln("built-in topics: pkg, find, du, df, msh");
+    mya_putln("built-in topics: pkg, find, du, df, sh, uptime");
     mya_putln("tip: for command list use 'help'");
 }
 
@@ -156,10 +167,7 @@ static int print_manifest_page(const char* topic) {
 
     if (build_manifest_path("/cmd", topic, path, sizeof(path)) != 0 ||
         mya_fs_read(path, buf, sizeof(buf) - 1u, &size) != 0) {
-        if (build_manifest_path("/boot/cmd", topic, path, sizeof(path)) != 0 ||
-            mya_fs_read(path, buf, sizeof(buf) - 1u, &size) != 0) {
-            return -1;
-        }
+        return -1;
     }
 
     buf[size] = '\0';

@@ -1,4 +1,5 @@
 #include "heap.h"
+#include "paging.h"
 #include "pmm.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -55,6 +56,7 @@ static int class_index_for_size(uint64_t total_size) {
 static int refill_small_class(uint32_t class_index) {
     heap_class_t* cls;
     uint64_t base;
+    uint8_t* page;
     uint32_t block_count;
 
     if (class_index >= HEAP_CLASS_COUNT) {
@@ -66,6 +68,11 @@ static int refill_small_class(uint32_t class_index) {
     if (base == 0u) {
         return -1;
     }
+    page = (uint8_t*)paging_phys_to_ptr(base);
+    if (!page) {
+        pmm_free_page(base);
+        return -1;
+    }
 
     block_count = (uint32_t)(PAGE_SIZE / cls->block_size);
     if (block_count == 0u) {
@@ -74,8 +81,8 @@ static int refill_small_class(uint32_t class_index) {
     }
 
     for (uint32_t i = 0; i < block_count; i++) {
-        uint64_t block_addr = base + (uint64_t)i * cls->block_size;
-        heap_small_node_t* node = (heap_small_node_t*)(uintptr_t)block_addr;
+        uint8_t* block_addr = page + (uint64_t)i * cls->block_size;
+        heap_small_node_t* node = (heap_small_node_t*)(void*)block_addr;
         node->next = cls->free_list;
         cls->free_list = node;
     }
@@ -133,12 +140,19 @@ void* kmalloc(size_t size) {
     } else {
         uint64_t page_count = bytes_to_pages(total_size);
         uint64_t base = pmm_alloc_pages(page_count);
+        uint64_t virt;
 
         if (base == 0u) {
             return NULL;
         }
 
-        header = (heap_alloc_header_t*)(uintptr_t)base;
+        virt = paging_phys_to_virt(base);
+        if (virt == 0u) {
+            pmm_free_pages(base, page_count);
+            return NULL;
+        }
+
+        header = (heap_alloc_header_t*)(uintptr_t)virt;
         header->magic = HEAP_MAGIC;
         header->class_index = HEAP_CLASS_LARGE;
         header->page_count = (uint32_t)page_count;
@@ -153,6 +167,7 @@ void* kmalloc(size_t size) {
 
 void kfree(void* ptr) {
     heap_alloc_header_t* header;
+    uint64_t requested_size = 0u;
 
     if (!ptr) {
         return;
@@ -162,6 +177,7 @@ void kfree(void* ptr) {
     if (header->magic != HEAP_MAGIC) {
         return;
     }
+    requested_size = header->requested_size;
 
     if (header->class_index < HEAP_CLASS_COUNT) {
         heap_class_t* cls = &g_heap_classes[header->class_index];
@@ -175,14 +191,17 @@ void kfree(void* ptr) {
         }
     } else if (header->class_index == HEAP_CLASS_LARGE && header->page_count > 0u) {
         uint64_t page_count = header->page_count;
+        uint64_t page_base = paging_ptr_to_phys(header);
 
-        pmm_free_pages((uint64_t)(uintptr_t)header, page_count);
+        header->magic = 0u;
+        if (page_base != 0u) {
+            pmm_free_pages(page_base, page_count);
+        }
         if (g_heap_page_count >= page_count) {
             g_heap_page_count -= page_count;
         } else {
             g_heap_page_count = 0u;
         }
-        header->magic = 0u;
     } else {
         return;
     }
@@ -190,8 +209,8 @@ void kfree(void* ptr) {
     if (g_heap_alloc_count > 0u) {
         g_heap_alloc_count--;
     }
-    if (g_heap_bytes_used >= header->requested_size) {
-        g_heap_bytes_used -= header->requested_size;
+    if (g_heap_bytes_used >= requested_size) {
+        g_heap_bytes_used -= requested_size;
     } else {
         g_heap_bytes_used = 0u;
     }

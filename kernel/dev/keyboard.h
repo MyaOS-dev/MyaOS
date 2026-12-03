@@ -1,6 +1,7 @@
 #ifndef KEYBOARD_H
 #define KEYBOARD_H
 
+#include "boot.h"
 #include <myaos/syscall.h>
 #include <stdint.h>
 
@@ -9,7 +10,7 @@
 #define KEYBOARD_KEY_LEFT ((char)0x13)
 #define KEYBOARD_KEY_RIGHT ((char)0x14)
 
-void keyboard_init(void);
+void keyboard_init(boot_info_t* boot);
 void keyboard_on_irq(void);
 char keyboard_read_char(void);
 int keyboard_key_state(uint16_t keycode);

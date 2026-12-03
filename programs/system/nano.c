@@ -1,6 +1,6 @@
 #include "../lib/myaos.h"
 #include <stdint.h>
-
+/*Richard Stallman forgive me pls for stealing the name, it was just a test*/ /*<- idiot*/
 #define NANO_FILE_MAX (256u * 1024u)
 #define NANO_STATUS_MAX 160u
 #define NANO_LINEBUF_MAX 320u
@@ -378,7 +378,7 @@ static void render_editor(const char* path) {
 
     pos = 0u;
     title[0] = '\0';
-    (void)append_text(title, sizeof(title), &pos, " GNU nano  ");
+    (void)append_text(title, sizeof(title), &pos, " nano  ");
     (void)append_text(title, sizeof(title), &pos, path);
     if (g_modified) {
         (void)append_text(title, sizeof(title), &pos, "  [modified]");

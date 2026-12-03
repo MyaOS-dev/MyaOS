@@ -13,16 +13,17 @@
 #define SHELL_ARGV_MAX 16
 #define SHELL_TOK_MAX 64
 #define SHELL_MANIFEST_MAX 256
-#define SHELL_AUTORUN_MAX 4096
+#define SHELL_AUTORUN_MAX (64u * 1024u)
 #define SHELL_MANIFEST_CACHE_MAX 64
 #define SHELL_HELP_LIST_MAX 128
 #define SHELL_HELP_SEEN_MAX 128
 #define SHELL_HELP_TEXT_MAX (64u * 1024u)
 #define SHELL_REDIRECT_MAX_FILE (256u * 1024u)
-#define SHELL_CURSOR_BLINK_TICKS 20u
+#define SHELL_CURSOR_BLINK_TICKS 125u
 #define SHELL_HISTORY_MAX 64u
 #define SHELL_HISTORY_FILE_MAX (64u * 1024u)
 #define SHELL_HISTORY_PATH "/var/log/shell_history.log"
+#define SHELL_IDLE_SLEEP_TICKS 1u
 
 typedef struct {
     uint8_t used;
@@ -791,9 +792,12 @@ static int read_manifest_from_dir(
 }
 
 static int read_command_manifest(const char* cmd, char* exec_path, size_t exec_size, char* desc, size_t desc_size) {
+    const char* manifest_dirs[] = {"/cmd", "/boot/cmd"};
+    const size_t manifest_dir_count = sizeof(manifest_dirs) / sizeof(manifest_dirs[0]);
     char cmd_key[MYAOS_NAME_MAX];
     uint8_t buf[SHELL_MANIFEST_MAX];
     uint32_t read_size = 0;
+    uint8_t manifest_found = 0u;
     size_t i = 0;
     size_t pos = 0;
 
@@ -804,8 +808,13 @@ static int read_command_manifest(const char* cmd, char* exec_path, size_t exec_s
         return 0;
     }
 
-    if (read_manifest_from_dir("/cmd", cmd_key, buf, sizeof(buf) - 1u, &read_size) != 0 &&
-        read_manifest_from_dir("/boot/cmd", cmd_key, buf, sizeof(buf) - 1u, &read_size) != 0) {
+    for (size_t di = 0; di < manifest_dir_count; di++) {
+        if (read_manifest_from_dir(manifest_dirs[di], cmd_key, buf, sizeof(buf) - 1u, &read_size) == 0) {
+            manifest_found = 1u;
+            break;
+        }
+    }
+    if (!manifest_found) {
         return -1;
     }
     buf[read_size] = 0;
@@ -834,6 +843,155 @@ static int read_command_manifest(const char* cmd, char* exec_path, size_t exec_s
     return exec_path[0] ? 0 : -1;
 }
 
+static int shell_resolve_exec_path(const char* cmd, char* exec_path, size_t exec_size, char* desc, size_t desc_size) {
+    const char* bin_dirs[] = {"/bin", "/boot/bin"};
+    const size_t bin_dir_count = sizeof(bin_dirs) / sizeof(bin_dirs[0]);
+    char candidate[MYAOS_PATH_MAX];
+    char elf_name[MYAOS_NAME_MAX];
+    size_t pos = 0u;
+
+    if (!cmd || !exec_path || exec_size == 0u || !desc || desc_size == 0u) {
+        return -1;
+    }
+    if (read_command_manifest(cmd, exec_path, exec_size, desc, desc_size) == 0) {
+        return 0;
+    }
+
+    for (size_t bi = 0; bi < bin_dir_count; bi++) {
+        if (build_child_path(bin_dirs[bi], cmd, candidate, sizeof(candidate)) == 0 &&
+            vfs_can_exec("/", candidate) == 0) {
+            str_copy(exec_path, candidate, exec_size);
+            desc[0] = '\0';
+            return 0;
+        }
+    }
+
+    if (str_ends_with(cmd, ".elf")) {
+        return -1;
+    }
+    str_copy(elf_name, cmd, sizeof(elf_name));
+    pos = str_len(elf_name);
+    if (pos + 4u >= sizeof(elf_name)) {
+        return -1;
+    }
+    elf_name[pos++] = '.';
+    elf_name[pos++] = 'e';
+    elf_name[pos++] = 'l';
+    elf_name[pos++] = 'f';
+    elf_name[pos] = '\0';
+
+    for (size_t bi = 0; bi < bin_dir_count; bi++) {
+        if (build_child_path(bin_dirs[bi], elf_name, candidate, sizeof(candidate)) == 0 &&
+            vfs_can_exec("/", candidate) == 0) {
+            str_copy(exec_path, candidate, exec_size);
+            desc[0] = '\0';
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static int shell_resolve_exec_case_variant(const char* exec_path, char* out_exec_path, size_t out_size) {
+    char abs_exec[MYAOS_PATH_MAX];
+    char parent_dir[MYAOS_PATH_MAX];
+    char base_with_elf[MYAOS_NAME_MAX];
+    myaos_dirent_t entries[SHELL_HELP_LIST_MAX];
+    size_t count = 0u;
+    size_t abs_len = 0u;
+    size_t base_start = 0u;
+    uint8_t try_elf_suffix = 0u;
+
+    if (!exec_path || !out_exec_path || out_size == 0u) {
+        return -1;
+    }
+    if (vfs_resolve_cwd(scheduler_current_cwd(), exec_path, abs_exec, sizeof(abs_exec)) != 0) {
+        return -1;
+    }
+    if (vfs_can_exec("/", abs_exec) == 0) {
+        str_copy(out_exec_path, abs_exec, out_size);
+        return 0;
+    }
+
+    abs_len = str_len(abs_exec);
+    if (abs_len < 2u) {
+        return -1;
+    }
+    base_start = abs_len;
+    while (base_start > 0u && abs_exec[base_start - 1u] != '/') {
+        base_start--;
+    }
+    if (base_start == 0u || abs_exec[base_start] == '\0') {
+        return -1;
+    }
+
+    if (base_start <= 1u) {
+        str_copy(parent_dir, "/", sizeof(parent_dir));
+    } else {
+        size_t di = 0u;
+        while (di < base_start - 1u && di + 1u < sizeof(parent_dir)) {
+            parent_dir[di] = abs_exec[di];
+            di++;
+        }
+        parent_dir[di] = '\0';
+    }
+
+    if (vfs_list("/", parent_dir, entries, SHELL_HELP_LIST_MAX, &count) != 0) {
+        return -1;
+    }
+    for (size_t i = 0u; i < count; i++) {
+        char candidate[MYAOS_PATH_MAX];
+        if (entries[i].type != MYAOS_NODE_FILE) {
+            continue;
+        }
+        if (!str_eq_ci(entries[i].name, abs_exec + base_start)) {
+            continue;
+        }
+        if (build_child_path(parent_dir, entries[i].name, candidate, sizeof(candidate)) != 0) {
+            continue;
+        }
+        if (vfs_can_exec("/", candidate) == 0) {
+            str_copy(out_exec_path, candidate, out_size);
+            return 0;
+        }
+    }
+
+    if (!str_contains_char(abs_exec + base_start, '.')) {
+        size_t bp = 0u;
+        while (abs_exec[base_start + bp] && bp + 1u < sizeof(base_with_elf)) {
+            base_with_elf[bp] = abs_exec[base_start + bp];
+            bp++;
+        }
+        if (bp + 4u < sizeof(base_with_elf)) {
+            base_with_elf[bp++] = '.';
+            base_with_elf[bp++] = 'e';
+            base_with_elf[bp++] = 'l';
+            base_with_elf[bp++] = 'f';
+            base_with_elf[bp] = '\0';
+            try_elf_suffix = 1u;
+        }
+    }
+    if (!try_elf_suffix) {
+        return -1;
+    }
+    for (size_t i = 0u; i < count; i++) {
+        char candidate[MYAOS_PATH_MAX];
+        if (entries[i].type != MYAOS_NODE_FILE) {
+            continue;
+        }
+        if (!str_eq_ci(entries[i].name, base_with_elf)) {
+            continue;
+        }
+        if (build_child_path(parent_dir, entries[i].name, candidate, sizeof(candidate)) != 0) {
+            continue;
+        }
+        if (vfs_can_exec("/", candidate) == 0) {
+            str_copy(out_exec_path, candidate, out_size);
+            return 0;
+        }
+    }
+    return -1;
+}
+
 static int shell_spawn_command(const shell_cmd_t* cmd, int32_t* out_exit_code);
 static int make_pipe_temp_path(char* out, size_t out_size);
 
@@ -844,7 +1002,8 @@ static int shell_help(const shell_cmd_t* cmd) {
     size_t count = 0;
     size_t shown_count = 0;
     size_t out_pos = 0;
-    const char* manifest_dir = "/cmd";
+    const char* manifest_dirs[] = {"/cmd", "/boot/cmd"};
+    const size_t manifest_dir_count = sizeof(manifest_dirs) / sizeof(manifest_dirs[0]);
     const char* elf_dirs[] = {"/bin", "/boot/bin"};
     const size_t elf_dir_count = sizeof(elf_dirs) / sizeof(elf_dirs[0]);
     uint8_t manifest_listed = 0u;
@@ -890,16 +1049,16 @@ static int shell_help(const shell_cmd_t* cmd) {
         HELP_APPEND_TEXT("autorun - run /autorun.sh, /boot/autorun.sh, or /ram/autorun.sh\n");
     }
     if (!pattern || str_contains("load", pattern)) {
-        HELP_APPEND_TEXT("load - run ELF directly: load <path.elf> [args...]\n");
+        HELP_APPEND_TEXT("load - run a Linux ELF directly: load <path> [args...]\n");
     }
     if (!pattern || str_contains("script", pattern) || str_contains(".sh", pattern)) {
         HELP_APPEND_TEXT("./name.sh - execute script from current directory\n");
     }
 
-    if (vfs_list(scheduler_current_cwd(), manifest_dir, entries, SHELL_HELP_LIST_MAX, &count) != 0 || count == 0u) {
-        manifest_dir = "/boot/cmd";
-    }
-    if (vfs_list(scheduler_current_cwd(), manifest_dir, entries, SHELL_HELP_LIST_MAX, &count) == 0) {
+    for (size_t mdi = 0; mdi < manifest_dir_count; mdi++) {
+        if (vfs_list(scheduler_current_cwd(), manifest_dirs[mdi], entries, SHELL_HELP_LIST_MAX, &count) != 0) {
+            continue;
+        }
         manifest_listed = 1u;
         for (size_t i = 0; i < count; i++) {
             char name[MYAOS_NAME_MAX];
@@ -976,7 +1135,7 @@ static int shell_help(const shell_cmd_t* cmd) {
     }
 
     if (!manifest_listed && !elf_listed) {
-        HELP_APPEND_TEXT("no command manifests or ELF programs found (/cmd, /boot/cmd, /bin, /boot/bin)\n");
+        HELP_APPEND_TEXT("no command manifests or ELF programs found (/cmd, /bin, /boot/cmd, /boot/bin)\n");
     }
     if (truncated) {
         if (out_pos + 40u < sizeof(out_text)) {
@@ -1027,6 +1186,7 @@ static int shell_help(const shell_cmd_t* cmd) {
 static void shell_render_input(uint8_t show_cursor);
 static void shell_cursor_activity(void);
 static void shell_restore_cursor_overlay(void);
+static void shell_refresh_cursor_overlay(uint8_t show_cursor);
 
 static uint32_t shell_history_index(uint32_t pos) {
     if (g_history_count == 0u) {
@@ -1224,7 +1384,8 @@ static int shell_complete_collect(
     size_t seen_count = 0;
     size_t match_count = 0;
     size_t count = 0;
-    const char* manifest_dir = "/cmd";
+    const char* manifest_dirs[] = {"/cmd", "/boot/cmd"};
+    const size_t manifest_dir_count = sizeof(manifest_dirs) / sizeof(manifest_dirs[0]);
     const char* elf_dirs[] = {"/bin", "/boot/bin"};
     const size_t elf_dir_count = sizeof(elf_dirs) / sizeof(elf_dirs[0]);
 
@@ -1233,10 +1394,10 @@ static int shell_complete_collect(
     }
     *out_count = 0u;
 
-    if (vfs_list(scheduler_current_cwd(), manifest_dir, entries, SHELL_HELP_LIST_MAX, &count) != 0 || count == 0u) {
-        manifest_dir = "/boot/cmd";
-    }
-    if (vfs_list(scheduler_current_cwd(), manifest_dir, entries, SHELL_HELP_LIST_MAX, &count) == 0) {
+    for (size_t mdi = 0; mdi < manifest_dir_count; mdi++) {
+        if (vfs_list(scheduler_current_cwd(), manifest_dirs[mdi], entries, SHELL_HELP_LIST_MAX, &count) != 0) {
+            continue;
+        }
         for (size_t i = 0; i < count; i++) {
             char name[MYAOS_NAME_MAX];
 
@@ -1456,10 +1617,10 @@ static int shell_run_script_path(const char* path) {
 }
 
 static int shell_run_autorun_default(void) {
-    if (shell_run_script("/", "/autorun.sh", 1u, "autorun", "autorun") == 0) {
+    if (shell_run_script("/", "/boot/autorun.sh", 1u, "autorun", "autorun") == 0) {
         return 0;
     }
-    if (shell_run_script("/", "/boot/autorun.sh", 1u, "autorun", "autorun") == 0) {
+    if (shell_run_script("/", "/autorun.sh", 1u, "autorun", "autorun") == 0) {
         return 0;
     }
     if (shell_run_script("/", "/ram/autorun.sh", 1u, "autorun", "autorun") == 0) {
@@ -1604,27 +1765,8 @@ static void shell_write_error_with_hint(const char* object, const char* reason, 
     }
 }
 
-static int shell_build_boot_exec_path(const char* exec_path, char* out, size_t out_size) {
-    size_t base = 0u;
-    const char* suffix;
-
-    if (!exec_path || !out || out_size == 0u || !str_starts_with(exec_path, "/bin/")) {
-        return -1;
-    }
-
-    str_copy(out, "/boot/bin/", out_size);
-    base = str_len(out);
-    suffix = exec_path + 5;
-    for (size_t i = 0; suffix[i] && base + 1u < out_size; i++) {
-        out[base++] = suffix[i];
-    }
-    out[base] = '\0';
-    return 0;
-}
-
 static shell_exec_probe_t shell_probe_exec_path(const char* exec_path, char* out_abs_path, size_t out_abs_size) {
-    uint8_t probe = 0u;
-    uint32_t read_size = 0u;
+    uint64_t file_size = 0u;
 
     if (!exec_path || !exec_path[0] || !out_abs_path || out_abs_size == 0u) {
         return SHELL_EXEC_PROBE_INVALID_PATH;
@@ -1638,45 +1780,76 @@ static shell_exec_probe_t shell_probe_exec_path(const char* exec_path, char* out
     if (vfs_can_exec("/", out_abs_path) != 0) {
         return SHELL_EXEC_PROBE_NO_EXEC;
     }
-    if (vfs_read_file("/", out_abs_path, &probe, sizeof(probe), &read_size) != 0) {
+    if (vfs_file_size("/", out_abs_path, &file_size) != 0) {
         return SHELL_EXEC_PROBE_NOT_FOUND;
     }
     return SHELL_EXEC_PROBE_OK;
 }
 
-static void shell_report_spawn_failure(const char* exec_path, uint8_t tried_boot_fallback) {
+static int shell_resolve_linux_binary(const char* input, char* out_path, size_t out_size) {
+    static const char* const dirs[] = {"/boot/assets", "/assets", "/", "/bin"};
+    char candidate[MYAOS_PATH_MAX];
+
+    if (!input || !input[0] || !out_path || out_size == 0u) {
+        return -1;
+    }
+    if (str_contains_char(input, '/') || vfs_can_exec(scheduler_current_cwd(), input) == 0) {
+        str_copy(out_path, input, out_size);
+        return 0;
+    }
+    for (size_t i = 0u; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+        if (build_child_path(dirs[i], input, candidate, sizeof(candidate)) == 0 &&
+            vfs_can_exec("/", candidate) == 0) {
+            str_copy(out_path, candidate, out_size);
+            return 0;
+        }
+    }
+    str_copy(out_path, input, out_size);
+    return 0;
+}
+
+static void shell_report_linux_exception(int exit_code) {
+    int vector;
+
+    if (exit_code > -128 || exit_code < -159) {
+        return;
+    }
+    vector = (-exit_code) - 0x80;
+    if (vector < 0 || vector >= 32) {
+        return;
+    }
+    console_write("load: linux task terminated by CPU exception vector ");
+    console_write_u32((uint32_t)vector);
+    console_put_char('\n');
+    if (vector == 14) {
+        console_write("load: page fault in userspace (check resolved binary/interpreter pair)\n");
+    }
+}
+
+static void shell_report_spawn_failure(const char* exec_path) {
     char abs_exec_path[MYAOS_PATH_MAX];
     shell_exec_probe_t probe = shell_probe_exec_path(exec_path, abs_exec_path, sizeof(abs_exec_path));
 
     if (probe == SHELL_EXEC_PROBE_INVALID_PATH) {
-        shell_write_error_with_hint(exec_path, "invalid executable path", "use load /boot/bin/<name>.elf or an absolute path");
+        shell_write_error_with_hint(exec_path, "invalid executable path", "use load /bin/<name>.elf or an absolute path");
         return;
     }
     if (probe == SHELL_EXEC_PROBE_IS_DIR) {
-        shell_write_error_with_hint(abs_exec_path, "path points to a directory", "choose an ELF program file (for example /boot/bin/name.elf)");
+        shell_write_error_with_hint(abs_exec_path, "path points to a directory", "choose an ELF program file (for example /bin/name.elf)");
         return;
     }
     if (probe == SHELL_EXEC_PROBE_NO_EXEC) {
-        shell_write_error_with_hint(abs_exec_path, "execute permission denied", "run chmod 755 <file> or use an executable from /boot/bin");
+        shell_write_error_with_hint(abs_exec_path, "execute permission denied", "run chmod 755 <file> or use an executable from /bin");
         return;
     }
     if (probe == SHELL_EXEC_PROBE_NOT_FOUND) {
-        if (tried_boot_fallback && str_starts_with(exec_path, "/bin/")) {
-            char boot_exec_path[MYAOS_PATH_MAX];
-            char abs_boot_exec_path[MYAOS_PATH_MAX];
-            shell_exec_probe_t boot_probe = SHELL_EXEC_PROBE_NOT_FOUND;
-
-            if (shell_build_boot_exec_path(exec_path, boot_exec_path, sizeof(boot_exec_path)) == 0) {
-                boot_probe = shell_probe_exec_path(boot_exec_path, abs_boot_exec_path, sizeof(abs_boot_exec_path));
-            }
-            if (boot_probe == SHELL_EXEC_PROBE_NOT_FOUND) {
-                shell_write_error_with_hint(
-                    exec_path,
-                    "program not found in /bin or /boot/bin",
-                    "check package installation and run help to list available commands"
-                );
-                return;
-            }
+        if (str_starts_with(exec_path, "/bin/")) {
+            shell_write_error_with_hint(
+                exec_path,
+                "program not found in /bin",
+                "check package installation and run help to list available commands"
+            );
+            return;
         }
         shell_write_error_with_hint(abs_exec_path, "file not found or read denied", "check path spelling and read permissions");
         return;
@@ -1694,32 +1867,70 @@ static int shell_spawn_exec_path(
     const char* exec_path,
     int argc,
     char* const* argv,
+    uint8_t linux_compat,
     int32_t* out_exit_code
 ) {
     myaos_spawn_opts_t opts;
+    char resolved_exec_path[MYAOS_PATH_MAX];
     char boot_exec_path[MYAOS_PATH_MAX];
+    char ls_exec_path[MYAOS_PATH_MAX];
+    char* spawn_argv_local[SHELL_ARGV_MAX + 1];
     const char* spawn_exec_path = exec_path;
+    const char* log_exec_path = exec_path;
+    const char* const* spawn_argv = (const char* const*)argv;
     int32_t pid = -1;
     int32_t exit_code = 0;
     int64_t spawn_rc;
     uint8_t ctrl_c_sent = 0;
     uint8_t ctrl_c_passthrough = 0;
-    uint8_t tried_boot_fallback = 0u;
-    uint8_t used_boot_fallback = 0u;
 
     if (!cmd || !exec_path || !argv || argc <= 0) {
         return 126;
     }
-    if (str_eq(exec_path, "/bin/msh.elf") || str_eq(exec_path, "/boot/bin/msh.elf")) {
+    if (shell_resolve_exec_case_variant(exec_path, resolved_exec_path, sizeof(resolved_exec_path)) == 0) {
+        spawn_exec_path = resolved_exec_path;
+    }
+    if (str_starts_with(spawn_exec_path, "/bin/") && vfs_can_exec("/", spawn_exec_path) != 0) {
+        size_t pos = 0u;
+        str_copy(boot_exec_path, "/boot/bin/", sizeof(boot_exec_path));
+        pos = str_len(boot_exec_path);
+        for (size_t i = 5u; spawn_exec_path[i] && pos + 1u < sizeof(boot_exec_path); i++) {
+            boot_exec_path[pos++] = spawn_exec_path[i];
+        }
+        boot_exec_path[pos] = '\0';
+        if (shell_resolve_exec_case_variant(boot_exec_path, resolved_exec_path, sizeof(resolved_exec_path)) == 0 &&
+            vfs_can_exec("/", resolved_exec_path) == 0) {
+            spawn_exec_path = resolved_exec_path;
+        } else if (vfs_can_exec("/", boot_exec_path) == 0) {
+            str_copy(resolved_exec_path, boot_exec_path, sizeof(resolved_exec_path));
+            spawn_exec_path = resolved_exec_path;
+        }
+    }
+    if (str_eq_ci(spawn_exec_path, "/bin/sh.elf")) {
         ctrl_c_passthrough = 1u;
+    }
+    if (str_eq(spawn_exec_path, "/bin/ls") || str_eq(spawn_exec_path, "/boot/bin/ls")) {
+        str_copy(ls_exec_path, "/bin/list.elf", sizeof(ls_exec_path));
+        spawn_exec_path = ls_exec_path;
+        for (int i = 0; i < argc && i < (int)SHELL_ARGV_MAX; i++) {
+            spawn_argv_local[i] = argv[i];
+        }
+        spawn_argv_local[argc] = NULL;
+        spawn_argv_local[0] = "list";
+        spawn_argv = (const char* const*)spawn_argv_local;
     }
 
     if (g_debug_mode) {
         console_write("[debug] spawn ");
-        console_write(exec_path);
+        console_write(log_exec_path);
         console_write(" argc=");
         console_write_u32((uint32_t)argc);
         console_put_char('\n');
+        if (spawn_exec_path != log_exec_path) {
+            console_write("[debug] actual ");
+            console_write(spawn_exec_path);
+            console_put_char('\n');
+        }
     }
 
     opts.flags = 0;
@@ -1728,6 +1939,9 @@ static int shell_spawn_exec_path(
     opts.reserved0 = 0;
     opts.cpu_limit_ticks = 0;
     opts.stdout_path[0] = '\0';
+    if (linux_compat) {
+        opts.flags |= MYAOS_SPAWN_LINUX;
+    }
     if (cmd->background) {
         opts.flags |= MYAOS_SPAWN_BACKGROUND;
     }
@@ -1741,41 +1955,43 @@ static int shell_spawn_exec_path(
         MYAOS_SYS_PROC_SPAWN_EX,
         (uint64_t)(uintptr_t)spawn_exec_path,
         (uint64_t)(uint32_t)argc,
-        (uint64_t)(uintptr_t)argv,
+        (uint64_t)(uintptr_t)spawn_argv,
         (uint64_t)(uintptr_t)&opts,
         (uint64_t)(uintptr_t)&pid
     );
-    if (spawn_rc != 0) {
-        if (str_starts_with(exec_path, "/bin/")) {
-            tried_boot_fallback = 1u;
-            if (shell_build_boot_exec_path(exec_path, boot_exec_path, sizeof(boot_exec_path)) == 0) {
-                spawn_exec_path = boot_exec_path;
-                if (str_eq(spawn_exec_path, "/boot/bin/msh.elf")) {
-                    ctrl_c_passthrough = 1u;
-                }
-                spawn_rc = syscall_invoke(
-                    MYAOS_SYS_PROC_SPAWN_EX,
-                    (uint64_t)(uintptr_t)spawn_exec_path,
-                    (uint64_t)(uint32_t)argc,
-                    (uint64_t)(uintptr_t)argv,
-                    (uint64_t)(uintptr_t)&opts,
-                    (uint64_t)(uintptr_t)&pid
-                );
-                if (spawn_rc == 0) {
-                    used_boot_fallback = 1u;
-                }
-            }
-        }
-        if (spawn_rc != 0) {
-            shell_report_spawn_failure(exec_path, tried_boot_fallback);
-            return 126;
-        }
-    }
+    if (spawn_rc != 0 && str_starts_with(spawn_exec_path, "/bin/")) {
+        size_t pos = 0u;
+        char retry_exec_path[MYAOS_PATH_MAX];
 
-    if (used_boot_fallback) {
-        console_write("note: using fallback executable ");
-        console_write(spawn_exec_path);
-        console_put_char('\n');
+        str_copy(retry_exec_path, "/boot/bin/", sizeof(retry_exec_path));
+        pos = str_len(retry_exec_path);
+        for (size_t i = 5u; spawn_exec_path[i] && pos + 1u < sizeof(retry_exec_path); i++) {
+            retry_exec_path[pos++] = spawn_exec_path[i];
+        }
+        retry_exec_path[pos] = '\0';
+        if (shell_resolve_exec_case_variant(retry_exec_path, resolved_exec_path, sizeof(resolved_exec_path)) == 0) {
+            spawn_exec_path = resolved_exec_path;
+        } else {
+            str_copy(resolved_exec_path, retry_exec_path, sizeof(resolved_exec_path));
+            spawn_exec_path = resolved_exec_path;
+        }
+        if (g_debug_mode) {
+            console_write("[debug] retry spawn ");
+            console_write(spawn_exec_path);
+            console_put_char('\n');
+        }
+        spawn_rc = syscall_invoke(
+            MYAOS_SYS_PROC_SPAWN_EX,
+            (uint64_t)(uintptr_t)spawn_exec_path,
+            (uint64_t)(uint32_t)argc,
+            (uint64_t)(uintptr_t)spawn_argv,
+            (uint64_t)(uintptr_t)&opts,
+            (uint64_t)(uintptr_t)&pid
+        );
+    }
+    if (spawn_rc != 0) {
+        shell_report_spawn_failure(log_exec_path);
+        return 126;
     }
 
     if (cmd->background) {
@@ -1831,9 +2047,10 @@ static int shell_spawn_exec_path(
 
 static int shell_spawn_command(const shell_cmd_t* cmd, int32_t* out_exit_code) {
     char exec_path[MYAOS_PATH_MAX];
+    char load_path[MYAOS_PATH_MAX];
     char cmd_name[MYAOS_NAME_MAX];
     char desc[MYAOS_DESC_MAX];
-    char* load_argv[SHELL_ARGV_MAX];
+    char* load_argv[SHELL_ARGV_MAX + 1];
     int load_argc = 0;
 
     if (!cmd || cmd->argc <= 0) {
@@ -1883,7 +2100,7 @@ static int shell_spawn_command(const shell_cmd_t* cmd, int32_t* out_exit_code) {
 
     if (str_eq(cmd_name, "load")) {
         if (cmd->argc < 2) {
-            console_write("usage: load <program.elf> [args...]\n");
+            console_write("usage: load <linux_elf> [args...]\n");
             return 2;
         }
         if (cmd->argc - 1 > SHELL_ARGV_MAX) {
@@ -1893,11 +2110,23 @@ static int shell_spawn_command(const shell_cmd_t* cmd, int32_t* out_exit_code) {
         for (int i = 1; i < cmd->argc && load_argc < SHELL_ARGV_MAX; i++) {
             load_argv[load_argc++] = cmd->argv[i];
         }
+        load_argv[load_argc] = NULL;
         if (load_argc <= 0) {
-            console_write("usage: load <program.elf> [args...]\n");
+            console_write("usage: load <linux_elf> [args...]\n");
             return 2;
         }
-        return shell_spawn_exec_path(cmd, load_argv[0], load_argc, load_argv, out_exit_code);
+        if (shell_resolve_linux_binary(load_argv[0], load_path, sizeof(load_path)) != 0) {
+            console_write("load: invalid path\n");
+            return 1;
+        }
+        load_argv[0] = load_path;
+        {
+            int rc = shell_spawn_exec_path(cmd, load_path, load_argc, load_argv, 1u, out_exit_code);
+            if (!cmd->background) {
+                shell_report_linux_exception(rc);
+            }
+            return rc;
+        }
     }
 
     if (shell_is_script_invocation(cmd->argv[0])) {
@@ -1912,14 +2141,54 @@ static int shell_spawn_command(const shell_cmd_t* cmd, int32_t* out_exit_code) {
         return shell_run_script_path(cmd->argv[0]) == 0 ? 0 : 1;
     }
 
-    if (read_command_manifest(cmd_name, exec_path, sizeof(exec_path), desc, sizeof(desc)) != 0) {
+    if (shell_resolve_exec_path(cmd_name, exec_path, sizeof(exec_path), desc, sizeof(desc)) != 0) {
+        const char* bin_dirs[] = {"/bin", "/boot/bin"};
+        const size_t bin_dir_count = sizeof(bin_dirs) / sizeof(bin_dirs[0]);
+        uint8_t resolved = 0u;
+        char fallback_exec[MYAOS_PATH_MAX];
+
+        exec_path[0] = '\0';
+        for (size_t bi = 0; bi < bin_dir_count; bi++) {
+            if (build_child_path(bin_dirs[bi], cmd_name, fallback_exec, sizeof(fallback_exec)) == 0 &&
+                shell_resolve_exec_case_variant(fallback_exec, exec_path, sizeof(exec_path)) == 0) {
+                desc[0] = '\0';
+                resolved = 1u;
+                break;
+            }
+        }
+        if (!resolved && !str_ends_with(cmd_name, ".elf")) {
+            char cmd_with_ext[MYAOS_NAME_MAX];
+            char candidate_exec[MYAOS_PATH_MAX];
+            size_t p = 0u;
+            str_copy(cmd_with_ext, cmd_name, sizeof(cmd_with_ext));
+            p = str_len(cmd_with_ext);
+            if (p + 4u < sizeof(cmd_with_ext)) {
+                cmd_with_ext[p++] = '.';
+                cmd_with_ext[p++] = 'e';
+                cmd_with_ext[p++] = 'l';
+                cmd_with_ext[p++] = 'f';
+                cmd_with_ext[p] = '\0';
+            }
+            for (size_t bi = 0; bi < bin_dir_count; bi++) {
+                if (build_child_path(bin_dirs[bi], cmd_with_ext, candidate_exec, sizeof(candidate_exec)) != 0) {
+                    continue;
+                }
+                if (shell_resolve_exec_case_variant(candidate_exec, exec_path, sizeof(exec_path)) == 0) {
+                    desc[0] = '\0';
+                    resolved = 1u;
+                    break;
+                }
+            }
+        }
+    }
+    if (!exec_path[0]) {
         console_write("error: command not found: ");
         console_write(cmd->argv[0]);
         console_put_char('\n');
-        console_write("hint: run help to list commands from /cmd and /bin\n");
+        console_write("hint: run help to list commands from /cmd, /bin, /boot/cmd, and /boot/bin\n");
         return 127;
     }
-    return shell_spawn_exec_path(cmd, exec_path, cmd->argc, cmd->argv, out_exit_code);
+    return shell_spawn_exec_path(cmd, exec_path, cmd->argc, cmd->argv, 0u, out_exit_code);
 }
 
 static void make_pipe_temp_path_in_dir(const char* base_dir, char* out, size_t out_size) {
@@ -2195,6 +2464,13 @@ static void shell_draw_cursor_overlay(void) {
     g_cursor_overlay_index = g_input_cursor;
 }
 
+static void shell_refresh_cursor_overlay(uint8_t show_cursor) {
+    shell_restore_cursor_overlay();
+    if (show_cursor) {
+        shell_draw_cursor_overlay();
+    }
+}
+
 static void shell_render_input(uint8_t show_cursor) {
     shell_restore_cursor_overlay();
     shell_erase_rendered_input();
@@ -2206,9 +2482,7 @@ static void shell_render_input(uint8_t show_cursor) {
         g_rendered_input_len = 0u;
     }
 
-    if (show_cursor) {
-        shell_draw_cursor_overlay();
-    }
+    shell_refresh_cursor_overlay(show_cursor);
 }
 
 static void shell_cursor_activity(void) {
@@ -2328,6 +2602,9 @@ int shell_main(int argc, char** argv) {
     (void)argc;
     (void)argv;
 
+#if MYAOS_DEBUG
+    console_write("[shell] main entry\n");
+#endif
     console_write(g_recovery_mode ? "myaos recovery shell\n" : "myaos shell\n");
     console_write("type help\n\n");
     if (g_recovery_mode) {
@@ -2364,7 +2641,7 @@ int shell_main(int argc, char** argv) {
         if (now - g_cursor_last_blink_tick >= SHELL_CURSOR_BLINK_TICKS) {
             g_cursor_last_blink_tick = now;
             g_cursor_visible = g_cursor_visible ? 0u : 1u;
-            shell_render_input(g_cursor_visible);
+            shell_refresh_cursor_overlay(g_cursor_visible);
         }
 
         if (keyboard_take_ctrl_c()) {
@@ -2378,6 +2655,7 @@ int shell_main(int argc, char** argv) {
 
         c = keyboard_read_char();
         if (c == 0) {
+            scheduler_sleep_current(SHELL_IDLE_SLEEP_TICKS);
             continue;
         }
 
@@ -2486,7 +2764,11 @@ int shell_idle_main(int argc, char** argv) {
     (void)argc;
     (void)argv;
 
+#if MYAOS_DEBUG
+    console_write("[shell] idle entry\n");
+#endif
     for (;;) {
+        scheduler_yield_current();
         __asm__ __volatile__("hlt");
     }
 }

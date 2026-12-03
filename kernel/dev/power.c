@@ -1,5 +1,6 @@
 #include "power.h"
 #include "device.h"
+#include "paging.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -166,7 +167,7 @@ static const acpi_rsdp_t* acpi_get_rsdp(const boot_info_t* boot) {
         return NULL;
     }
 
-    rsdp = (const acpi_rsdp_t*)(uintptr_t)boot->acpi_rsdp;
+    rsdp = (const acpi_rsdp_t*)paging_phys_to_ptr(boot->acpi_rsdp);
     if (!bytes_eq((const uint8_t*)rsdp->signature, ACPI_SIG_RSDP, 8u)) {
         return NULL;
     }
@@ -207,14 +208,14 @@ static const acpi_sdt_header_t* acpi_find_table(const boot_info_t* boot, const c
     }
 
     if ((boot->acpi_revision >= 2u || rsdp->revision >= 2u) && rsdp->xsdt_address != 0u) {
-        const acpi_sdt_header_t* xsdt = (const acpi_sdt_header_t*)(uintptr_t)rsdp->xsdt_address;
+        const acpi_sdt_header_t* xsdt = (const acpi_sdt_header_t*)paging_phys_to_ptr(rsdp->xsdt_address);
         if (acpi_sdt_valid(xsdt, ACPI_SIG_XSDT)) {
             const uint8_t* entries = (const uint8_t*)xsdt + sizeof(acpi_sdt_header_t);
             uint32_t entry_bytes = xsdt->length - (uint32_t)sizeof(acpi_sdt_header_t);
             uint32_t count = entry_bytes / 8u;
             for (uint32_t i = 0; i < count; i++) {
                 uint64_t addr = read_u64_le(entries + i * 8u);
-                const acpi_sdt_header_t* table = (const acpi_sdt_header_t*)(uintptr_t)addr;
+                const acpi_sdt_header_t* table = (const acpi_sdt_header_t*)paging_phys_to_ptr(addr);
                 if (acpi_sdt_valid(table, signature)) {
                     return table;
                 }
@@ -223,14 +224,14 @@ static const acpi_sdt_header_t* acpi_find_table(const boot_info_t* boot, const c
     }
 
     if (rsdp->rsdt_address != 0u) {
-        const acpi_sdt_header_t* rsdt = (const acpi_sdt_header_t*)(uintptr_t)(uint64_t)rsdp->rsdt_address;
+        const acpi_sdt_header_t* rsdt = (const acpi_sdt_header_t*)paging_phys_to_ptr((uint64_t)rsdp->rsdt_address);
         if (acpi_sdt_valid(rsdt, ACPI_SIG_RSDT)) {
             const uint8_t* entries = (const uint8_t*)rsdt + sizeof(acpi_sdt_header_t);
             uint32_t entry_bytes = rsdt->length - (uint32_t)sizeof(acpi_sdt_header_t);
             uint32_t count = entry_bytes / 4u;
             for (uint32_t i = 0; i < count; i++) {
                 uint64_t addr = (uint64_t)read_u32_le(entries + i * 4u);
-                const acpi_sdt_header_t* table = (const acpi_sdt_header_t*)(uintptr_t)addr;
+                const acpi_sdt_header_t* table = (const acpi_sdt_header_t*)paging_phys_to_ptr(addr);
                 if (acpi_sdt_valid(table, signature)) {
                     return table;
                 }
@@ -460,7 +461,7 @@ static int acpi_shutdown(boot_info_t* boot) {
         return -1;
     }
 
-    dsdt_header = (const acpi_sdt_header_t*)(uintptr_t)dsdt_addr;
+    dsdt_header = (const acpi_sdt_header_t*)paging_phys_to_ptr(dsdt_addr);
     if (!acpi_sdt_valid(dsdt_header, ACPI_SIG_DSDT)) {
         return -1;
     }

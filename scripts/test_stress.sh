@@ -14,7 +14,7 @@ if [[ ! -f "$OVMF_CODE" ]]; then
 fi
 
 make clean >/dev/null
-make -j4 MYAOS_DEBUG=1 build/esp.img >/dev/null
+make -j4 MYAOS_DEBUG=1 build/boot.img build/esp.img >/dev/null
 
 if [[ ! -f "$OVMF_VARS" ]]; then
   if [[ ! -f "$OVMF_VARS_TEMPLATE" ]]; then
@@ -30,32 +30,32 @@ trap 'rm -rf "$tmp_dir"' EXIT
 
 cat >"$tmp_dir/autorun.sh" <<'EOF'
 debug on
-load /boot/bin/ok.elf
-load /boot/bin/about.elf
-load /boot/bin/pipecheck.elf
-load /boot/bin/shmcheck.elf
-load /boot/bin/threadcheck.elf
-load /boot/bin/sockcheck.elf
-load /boot/bin/notifycheck.elf
-load /boot/bin/schedcheck.elf
-load /boot/bin/limitcheck.elf
-load /boot/bin/seccheck.elf
-load /boot/bin/dlcheck.elf
-load /boot/bin/ok.elf
-load /boot/bin/about.elf
-load /boot/bin/pipecheck.elf
-load /boot/bin/shmcheck.elf
-load /boot/bin/threadcheck.elf
-load /boot/bin/sockcheck.elf
-load /boot/bin/notifycheck.elf
-load /boot/bin/schedcheck.elf
-load /boot/bin/limitcheck.elf
-load /boot/bin/seccheck.elf
-load /boot/bin/dlcheck.elf
+load /bin/ok.elf
+load /bin/about.elf
+load /bin/pipecheck.elf
+load /bin/shmcheck.elf
+load /bin/threadcheck.elf
+load /bin/sockcheck.elf
+load /bin/notifycheck.elf
+load /bin/schedcheck.elf
+load /bin/limitcheck.elf
+load /bin/seccheck.elf
+load /bin/dlcheck.elf
+load /bin/ok.elf
+load /bin/about.elf
+load /bin/pipecheck.elf
+load /bin/shmcheck.elf
+load /bin/threadcheck.elf
+load /bin/sockcheck.elf
+load /bin/notifycheck.elf
+load /bin/schedcheck.elf
+load /bin/limitcheck.elf
+load /bin/seccheck.elf
+load /bin/dlcheck.elf
 poweroff
 EOF
 
-mcopy -o -i build/esp.img "$tmp_dir/autorun.sh" ::/autorun.sh
+mcopy -o -i build/boot.img "$tmp_dir/autorun.sh" ::/autorun.sh
 
 log_file="$tmp_dir/qemu-stress.log"
 qemu_rc=0
@@ -68,6 +68,7 @@ if timeout 120s qemu-system-x86_64 \
   -global isa-debugcon.iobase=0xe9 \
   -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
   -drive if=pflash,format=raw,file="$OVMF_VARS" \
+  -drive file=build/boot.img,format=raw \
   -drive file=build/esp.img,format=raw; then
   qemu_rc=0
 else
@@ -86,15 +87,15 @@ if [[ ! -f "$log_file" ]]; then
 fi
 
 required_cmds=(
-  "load /boot/bin/pipecheck.elf"
-  "load /boot/bin/shmcheck.elf"
-  "load /boot/bin/threadcheck.elf"
-  "load /boot/bin/sockcheck.elf"
-  "load /boot/bin/notifycheck.elf"
-  "load /boot/bin/schedcheck.elf"
-  "load /boot/bin/limitcheck.elf"
-  "load /boot/bin/seccheck.elf"
-  "load /boot/bin/dlcheck.elf"
+  "load /bin/pipecheck.elf"
+  "load /bin/shmcheck.elf"
+  "load /bin/threadcheck.elf"
+  "load /bin/sockcheck.elf"
+  "load /bin/notifycheck.elf"
+  "load /bin/schedcheck.elf"
+  "load /bin/limitcheck.elf"
+  "load /bin/seccheck.elf"
+  "load /bin/dlcheck.elf"
 )
 
 for cmd in "${required_cmds[@]}"; do

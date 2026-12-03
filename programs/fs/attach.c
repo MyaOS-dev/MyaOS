@@ -162,7 +162,7 @@ int program_main(int argc, char** argv) {
 
     if (argc < 3) {
         mya_putln("usage: attach SOURCE PATH [FSTYPE]");
-        mya_putln("sources: disk0 disk1 ... or ramfs or myafs");
+        mya_putln("sources: disk0 disk1 ... or label:NAME or ramfs or myafs");
         mya_putln("");
         mya_putln("disks:");
         print_disks();

@@ -31,7 +31,7 @@ This page focuses on practical error triage and repeatable diagnostics flow.
 - Security and pointer validation:
   - `seccheck`
 - Linux compatibility path:
-  - `lxrun /boot/assets/busybox true`
+  - `load /boot/assets/busybox true`
   - `posixcheck`
   - `dlcheck`
 - Network:
@@ -54,7 +54,7 @@ This page focuses on practical error triage and repeatable diagnostics flow.
 `compat` is deprecated and considered legacy migration-only. Prefer:
 
 - native command names through `/cmd` manifests
-- `lxrun` for Linux binaries
+- `load` for Linux binaries
 
 ## Regression Entry Points
 

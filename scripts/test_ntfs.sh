@@ -17,7 +17,7 @@ if [[ ! -f "$OVMF_VARS_TEMPLATE" ]]; then
 fi
 
 make clean >/dev/null
-make -j4 MYAOS_DEBUG=1 build/esp.img >/dev/null
+make -j4 MYAOS_DEBUG=1 build/boot.img build/esp.img >/dev/null
 
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
@@ -245,7 +245,7 @@ ${CC:-cc} -std=c11 -Wall -Wextra -I"$ROOT_DIR/include" -I"$ROOT_DIR" \
 
 cat >"$autorun_file" <<'EOF'
 debug on
-attach disk1 /ntfs
+attach disk2 /ntfs || attach disk1 /ntfs
 attached
 save /ntfs/hello.txt abcdefghijklmnop
 show /ntfs/hello.txt
@@ -253,7 +253,7 @@ poweroff
 EOF
 
 cp "$OVMF_VARS_TEMPLATE" "$vars_file"
-mcopy -o -i build/esp.img "$autorun_file" ::/autorun.sh
+mcopy -o -i build/boot.img "$autorun_file" ::/autorun.sh
 
 qemu_rc=0
 if timeout 60s qemu-system-x86_64 \
@@ -265,6 +265,7 @@ if timeout 60s qemu-system-x86_64 \
   -global isa-debugcon.iobase=0xe9 \
   -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
   -drive if=pflash,format=raw,file="$vars_file" \
+  -drive file=build/boot.img,format=raw \
   -drive file=build/esp.img,format=raw \
   -drive file="$ntfs_img",format=raw; then
   qemu_rc=0
@@ -289,13 +290,13 @@ if ! rg -a -q "\\[debug\\] spawn /bin/attach\\.elf argc=3" "$log_file"; then
   exit 1
 fi
 
-if ! rg -a -q "/ntfs -> ntfs from disk1" "$log_file"; then
+if ! rg -a -q "/ntfs -> ntfs from disk[12]" "$log_file"; then
   echo "ntfs mount test: mount does not appear in attached output" >&2
   strings "$log_file" | tail -n 200 >&2
   exit 1
 fi
 
-if rg -a -q "/ntfs -> ntfs from disk1 ro" "$log_file"; then
+if rg -a -q "/ntfs -> ntfs from disk[12] ro" "$log_file"; then
   echo "ntfs mount test: writable disk was mounted read-only" >&2
   strings "$log_file" | tail -n 200 >&2
   exit 1
